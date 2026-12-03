@@ -12,5 +12,13 @@ import (
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	os.Exit(cli.Run(ctx, os.Args[1:], os.Stdout, os.Stderr, provider.Registry{}))
+
+	reg, _ := provider.NewRegistry()
+	app := &cli.App{
+		Registry: reg,
+		Stdin:    os.Stdin,
+		Stdout:   os.Stdout,
+		Stderr:   os.Stderr,
+	}
+	os.Exit(app.Run(ctx, os.Args[1:]))
 }

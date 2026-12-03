@@ -1,50 +1,67 @@
 # Music CLI
 
-跨平台音乐 CLI。核心使用 Go 标准库，拆分目录查询、平台标签、个人音乐库、历史和认证。核心不保存歌曲目录，不内置本地数据，也不会自动登录或写入账号。不同平台可以只实现自己支持的能力。
+面向 AI Agent 的跨平台音乐 CLI。更轻、更快、无 GUI，不做音频下载，也不在本地保存歌曲文件，而是直接连接你正在使用的音乐平台，让 Agent 完成**理解口味 → 发现与推荐 → 直接收藏 → 治理与整理歌单**的完整闭环。
+
+## 核心定位
+
+- **Agent-First**：纯命令行工具，原生提供结构化 JSON（`--json`）、确定性退出码与错误码、`--dry-run` 预演、`--stdin` 批量管道和幂等写入。
+- **不下载音频，直连平台**：所有曲目都留在你原本使用的音乐平台中，搜索、推荐、点喜欢和加歌单全部直接作用于平台账号。
+- **两大顶层命名空间，边界零歧义**：
+  - `platform`：所有远端音乐平台操作（首发目标：**网易云 `netease`、QQ 音乐 `qq`、Spotify `spotify`**）。
+  - `memory`：本地 SQLite 认知层，只存曲目元数据快照、多维标签（`namespace:value`）和推荐反馈，绝不存音频。
 
 ## 构建和运行
 
-需要 Go 1.22 或更高版本；无第三方 Go 模块。
+核心使用 Go 标准库，需要 Go 1.22 或更高版本。
 
 ```sh
 go test ./...
 go vet ./...
 go build -o music ./cmd/music
 ./music --help
-./music --json platforms list
+./music --json platform list
 ```
 
 ## 命令速查
 
-全局：`--json` 输出机器可读的 v1 JSON；`--provider <平台>` 指定平台。由 ID 已能确定平台时可省略；配置多个平台时，不能推断的命令需要明确指定。可分页命令接受 `--limit 1..100` 和 `--cursor <上一页游标>`。
+全局：`--json` 输出机器可读 JSON 信封；`--provider <平台>` 指定平台（由精确 ID 已能确定平台时可省略）；分页命令接受 `--limit 1..100` 和 `--cursor <游标>`。
+
+### `platform`（远端音乐平台）
 
 | 命令 | 语义 |
 | --- | --- |
-| `platforms list` | 列出已注册平台及各项能力状态 |
-| `catalog search <关键词>` | 平台目录搜索，返回带命名空间的精确曲目 ID |
-| `tracks get <track-id>` | 精确版本详情，可用时返回同一作品的其他版本及平台标签 |
-| `tags list` / `tags get <tag-id>` | 读取平台标签；没有修改、贴标签命令 |
-| `tags search <tag-id>… --mode all\|any` | 同平台按标签 ID 匹配，逐条返回实际命中的标签 |
-| `discover related <track-id> [--include-known]` | 从一个精确版本发现候选，不替用户保存 |
-| `collections list --scope all\|mine\|saved\|likes` | 区分我创建、我收藏和喜欢；是否可写由平台决定 |
-| `collections entries <collection-id>` | 查条目及其确切曲目版本 |
-| `collections find-track <track-id> [--collection-id <id>]` | 用精确曲目 ID 查所在收藏，可限定单个集合 |
-| `collections create <名称> [--dry-run]` | 显式创建自有集合 |
-| `collections add\|remove <collection-id> <track-id> [--dry-run]` | 显式修改曲目是否存在，不自动替换同名版本 |
-| `likes list` / `likes status <track-id>` | 读取喜欢列表或某个精确版本的状态 |
-| `likes add\|remove <track-id> [--dry-run]` | 显式更新单曲喜欢状态 |
-| `history recent\|top [--since <日期或 RFC3339>]` | 最近播放事件与排行分别建模，不用排行冒充历史 |
-| `taste snapshot [--since <日期或 RFC3339>]` | 从可用真实信号生成口味摘要 |
-| `auth status` / `auth begin` | 查询认证状态或启动平台授权交接；无凭据收集命令 |
+| `platform list` | 列出已注册平台及各项能力状态 |
+| `platform auth status \| begin` | 查询认证状态或启动平台授权交接 |
+| `platform track search <query>` | 平台目录搜索，返回精确 `track-id` |
+| `platform track get <track-id>` | 精确版本详情（含同作品其他版本与平台分类） |
+| `platform track related <track-id> [--include-known]` | 从精确版本发现相似候选 |
+| `platform category list` | 读取平台原生分类（只读） |
+| `platform category search <category-id>… [--mode all\|any]` | 按平台分类检索 |
+| `platform playlist list [--scope all\|mine\|saved\|likes]` | 列出个人/收藏/喜欢歌单 |
+| `platform playlist tracks <playlist-id>` | 查看歌单曲目及精确版本 |
+| `platform playlist find <track-id> [--playlist-id ID]` | 查询曲目所在歌单 |
+| `platform playlist create <name> [--dry-run]` | 显式创建自有歌单 |
+| `platform playlist add\|remove <playlist-id> <track-id>… [--stdin] [--dry-run]` | 批量增删歌单曲目，支持 `--stdin` 与预演 |
+| `platform playlist likes` | 读取喜欢列表 |
+| `platform playlist like\|unlike <track-id>… [--stdin] [--dry-run]` | 批量喜欢/取消喜欢，支持 `--stdin` 与预演 |
+| `platform profile recent\|top [--since YYYY-MM-DD\|RFC3339]` | 最近播放事件与听歌排行 |
+| `platform profile taste [--since YYYY-MM-DD\|RFC3339]` | 平台侧口味摘要 |
 
-## 接口契约
+### `memory`（本地 SQLite 认知层）
 
-- `api/v1` 定义结果、错误、ID、分页和能力状态。`provider` 将目录、只读标签、收藏读取、显式写入、历史、发现、口味与认证定义为独立接口；可按需注册。
-- 名称不作为操作键。ID 形如 `netease:track:123`，由平台、类型和原始 ID 组成。需要多个 ID 的命令拒绝跨平台输入。平台未知的曲目版本、日期、归并关系保持 `null`。
-- 有效空结果用 `items: []`。嵌入详情的能力不支持或需授权时分别用 `status: "unsupported"`、`"requires_auth"`，且 `items: null`。顶层命令返回对应结构化错误，不把不可用说成没有结果。
-- 分页结果为 `{items, next_cursor}`。游标为不透明字符串，仅适用于对应查询和平台；末页为 `null`。
-- `--json` 成功响应只写 stdout，形如 `{"schema_version":1,"ok":true,"command":"platforms.list","data":{"items":[],"next_cursor":null}}`。失败只写 stderr，`ok:false` 及 `error:{code,message,details}`。
-- 退出码：0 正常；2 输入问题；3 找不到；4 不支持、未配置、需授权或只读；5 上游、限流或内部错误。脚本应分支判断稳定的 `error.code`，不要匹配错误文本。
-- 写入接口表达最终状态。同一确切目标的重复操作必须无副作用；`--dry-run` 不写。无法在不写的情况下确定结果时 `would_change` 为 `null`，不得猜测。
+| 命令 | 语义 |
+| --- | --- |
+| `memory sync <playlist-id> \| --likes [--provider ID]` | 将平台歌单或喜欢曲目元数据快照同步到本地 |
+| `memory tag <track-id>… [--add k:v]… [--remove k:v]…` | 给曲目打/删多维标签（如 `scene:coding`、`mood:chill`） |
+| `memory tag --stdin` | 通过 JSONL 批量打标（`{"track_id":"...","add":[...]}`） |
+| `memory tags [--namespace k]` | 列出本地已有标签及曲目计数 |
+| `memory query [--tag k:v]… [--mode all\|any] [--playlist-id ID] [--untagged]` | 多维标签筛选或查找未打标曲目 |
+| `memory feedback <track-id> --action accept\|skip\|reject [--reason TEXT]` | 记录推荐反馈，避免重复踩雷 |
+| `memory feedbacks [--action accept\|skip\|reject]` | 查询历史推荐反馈 |
 
-初始框架不配置任何音乐平台。`platforms list` 返回空配置；目录、标签和账号操作报 `NOT_CONFIGURED`，而非返回假数据。
+## 接口与可扩展设计
+
+- **零入侵接入新平台（`provider`）**：新平台只需实现 `provider.Provider`（`ID()` / `DisplayName()`）及自身支持的若干小接口（`Catalog`、`Categories`、`Discovery`、`Library`、`LibraryWriter`、`BatchLibraryWriter`、`History`、`Taste`、`Auth`），通过 `Registry.Register` 一行注册即可自动完成能力发现与路由，无需改动 `cli` 代码。
+- **精确 ID**：统一为 `provider:kind:id`（如 `netease:track:123`、`netease:playlist:456`、`netease:category:folk`）；拒绝跨平台混传 ID。
+- **JSON 信封与退出码**：`--json` 成功只写 stdout，失败只写 stderr（`ok:false` + `error:{code,message,details}`）。退出码：0 正常；2 输入错误；3 找不到；4 不支持/未配置/需授权/只读；5 上游或内部错误。
+- **安全写入**：所有写入支持 `--dry-run` 且幂等；平台原生支持批量写入时自动走 `BatchLibraryWriter`，否则优雅降级逐条执行并汇总 `BatchWriteResult`。

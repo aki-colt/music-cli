@@ -1,4 +1,7 @@
-// Package provider defines independently implemented music platform capabilities.
+// Package provider defines composable music platform interfaces and the local
+// memory store abstraction. Adding a new platform requires only implementing
+// Provider plus whichever capability interfaces the platform actually supports,
+// then calling Registry.Register.
 package provider
 
 import (
@@ -7,8 +10,17 @@ import (
 	v1 "musiccli/api/v1"
 )
 
-type Capabilities interface {
-	Info(ctx context.Context) (v1.ProviderInfo, error)
+// Provider is the minimal contract every music platform adapter must satisfy.
+// Optional capabilities are discovered via interface assertions on the same value.
+type Provider interface {
+	ID() string
+	DisplayName() string
+}
+
+// CapabilityReporter may be implemented by a Provider to report dynamic
+// capability statuses (for example RequiresAuth when no session is present).
+type CapabilityReporter interface {
+	CapabilityStatus(ctx context.Context) (map[v1.Capability]v1.Status, error)
 }
 
 type Catalog interface {
@@ -16,11 +28,11 @@ type Catalog interface {
 	Track(ctx context.Context, id v1.ID) (v1.TrackDetails, error)
 }
 
-// Tags is intentionally read-only. A provider cannot synthesize platform tags from other metadata.
-type Tags interface {
-	ListTags(ctx context.Context, page v1.PageRequest) (v1.Page[v1.Tag], error)
-	GetTag(ctx context.Context, id v1.ID) (v1.Tag, error)
-	FindByTags(ctx context.Context, query v1.TagQuery, page v1.PageRequest) (v1.Page[v1.TagHit], error)
+// Categories is intentionally read-only. A provider must not synthesize
+// platform categories from other metadata.
+type Categories interface {
+	ListCategories(ctx context.Context, page v1.PageRequest) (v1.Page[v1.Category], error)
+	FindByCategories(ctx context.Context, query v1.CategoryQuery, page v1.PageRequest) (v1.Page[v1.CategoryHit], error)
 }
 
 type Discovery interface {
@@ -28,17 +40,24 @@ type Discovery interface {
 }
 
 type Library interface {
-	Collections(ctx context.Context, scope v1.CollectionScope, page v1.PageRequest) (v1.Page[v1.Collection], error)
-	Entries(ctx context.Context, collectionID v1.ID, page v1.PageRequest) (v1.Page[v1.CollectionEntry], error)
+	Playlists(ctx context.Context, scope v1.PlaylistScope, page v1.PageRequest) (v1.Page[v1.Playlist], error)
+	Tracks(ctx context.Context, playlistID v1.ID, page v1.PageRequest) (v1.Page[v1.PlaylistEntry], error)
 	FindTrack(ctx context.Context, query v1.FindTrack, page v1.PageRequest) (v1.Page[v1.Membership], error)
 	Likes(ctx context.Context, page v1.PageRequest) (v1.Page[v1.Like], error)
-	IsLiked(ctx context.Context, trackID v1.ID) (bool, error)
 }
 
 type LibraryWriter interface {
-	CreateCollection(ctx context.Context, name string, options v1.WriteOptions) (v1.WriteResult, error)
-	SetCollectionEntry(ctx context.Context, collectionID, trackID v1.ID, present bool, options v1.WriteOptions) (v1.WriteResult, error)
+	CreatePlaylist(ctx context.Context, name string, options v1.WriteOptions) (v1.WriteResult, error)
+	SetPlaylistEntry(ctx context.Context, playlistID, trackID v1.ID, present bool, options v1.WriteOptions) (v1.WriteResult, error)
 	SetLiked(ctx context.Context, trackID v1.ID, present bool, options v1.WriteOptions) (v1.WriteResult, error)
+}
+
+// BatchLibraryWriter is an optional optimization interface for platforms whose
+// upstream API natively supports batch playlist/like mutations (e.g. Netease).
+// Callers fall back to per-track LibraryWriter calls when not implemented.
+type BatchLibraryWriter interface {
+	SetPlaylistEntries(ctx context.Context, playlistID v1.ID, trackIDs []v1.ID, present bool, options v1.WriteOptions) (v1.BatchWriteResult, error)
+	SetLikedBatch(ctx context.Context, trackIDs []v1.ID, present bool, options v1.WriteOptions) (v1.BatchWriteResult, error)
 }
 
 type History interface {
@@ -55,17 +74,13 @@ type Auth interface {
 	Begin(ctx context.Context) (v1.AuthorizationStart, error)
 }
 
-// Set wires optional capabilities without forcing every provider to implement every feature.
-type Set struct {
-	Capabilities Capabilities
-	Catalog      Catalog
-	Tags         Tags
-	Discovery    Discovery
-	Library      Library
-	Writer       LibraryWriter
-	History      History
-	Taste        Taste
-	Auth         Auth
+// MemoryStore persists lightweight track metadata snapshots, multi-dimensional
+// tags, and recommendation feedback locally (e.g. SQLite). It never stores audio.
+type MemoryStore interface {
+	SyncPlaylist(ctx context.Context, providerID string, playlistID v1.ID, tracks []v1.Track) (v1.MemorySyncResult, error)
+	ApplyTags(ctx context.Context, ops []v1.MemoryTagOp) ([]v1.MemoryTagResult, error)
+	ListTags(ctx context.Context, namespace string, page v1.PageRequest) (v1.Page[v1.MemoryTagCount], error)
+	QueryTracks(ctx context.Context, query v1.MemoryQuery, page v1.PageRequest) (v1.Page[v1.MemoryTrack], error)
+	RecordFeedback(ctx context.Context, trackID v1.ID, action v1.FeedbackAction, reason string) (v1.MemoryFeedback, error)
+	ListFeedbacks(ctx context.Context, action v1.FeedbackAction, page v1.PageRequest) (v1.Page[v1.MemoryFeedback], error)
 }
-
-type Registry map[string]Set
