@@ -41,16 +41,20 @@ jobs:
           )
           for target in "${targets[@]}"; do
             read -r goos goarch <<< "$target"
+            os_label="$goos"
+            if [ "$goos" = "darwin" ]; then
+              os_label="macos"
+            fi
             bin="music"
             if [ "$goos" = "windows" ]; then
               bin="music.exe"
             fi
-            stage="dist/stage_${goos}_${goarch}"
+            stage="dist/stage_${os_label}_${goarch}"
             mkdir -p "$stage"
             CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
               go build -trimpath -ldflags="-s -w" -o "${stage}/${bin}" ./cmd/music
             cp README.md README.zh-CN.md "${stage}/"
-            archive_base="music-cli_${VERSION}_${goos}_${goarch}"
+            archive_base="music-cli_${VERSION}_${os_label}_${goarch}"
             if [ "$goos" = "windows" ]; then
               (cd "$stage" && zip -q "../${archive_base}.zip" "$bin" README.md README.zh-CN.md)
             else
