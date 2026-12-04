@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strconv"
 
-	v1 "musiccli/api/v1"
+	v1 "github.com/aki-colt/music-cli/api/v1"
 )
 
 func (p *Provider) Playlists(ctx context.Context, scope v1.PlaylistScope, page v1.PageRequest) (v1.Page[v1.Playlist], error) {

@@ -5,7 +5,7 @@ package hook
 import (
 	"context"
 	"fmt"
-	"musiccli/internal/memory/ent"
+	"github.com/aki-colt/music-cli/internal/memory/ent"
 )
 
 // The FeedbackFunc type is an adapter to allow the use of ordinary

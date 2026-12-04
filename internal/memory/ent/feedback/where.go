@@ -3,7 +3,7 @@
 package feedback
 
 import (
-	"musiccli/internal/memory/ent/predicate"
+	"github.com/aki-colt/music-cli/internal/memory/ent/predicate"
 	"time"
 
 	"entgo.io/ent/dialect/sql"

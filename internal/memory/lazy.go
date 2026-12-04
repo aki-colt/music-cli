@@ -4,7 +4,7 @@ import (
 	"context"
 	"sync"
 
-	v1 "musiccli/api/v1"
+	v1 "github.com/aki-colt/music-cli/api/v1"
 )
 
 // LazyStore defers opening the underlying database until the first memory

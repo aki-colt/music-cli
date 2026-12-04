@@ -5,10 +5,10 @@ import (
 	"os"
 	"os/signal"
 
-	"musiccli/internal/cli"
-	"musiccli/internal/memory"
-	"musiccli/internal/provider/netease"
-	"musiccli/provider"
+	"github.com/aki-colt/music-cli/internal/cli"
+	"github.com/aki-colt/music-cli/internal/memory"
+	"github.com/aki-colt/music-cli/internal/provider/netease"
+	"github.com/aki-colt/music-cli/provider"
 )
 
 func main() {

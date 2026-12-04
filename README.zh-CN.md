@@ -21,6 +21,9 @@
 - `MUSIC_CLI_NETEASE_COOKIE`：可选网易云 Cookie（未设置时自动读取扫码后保存在 `~/.config/music-cli/sessions.json` 的会话）
 
 ```sh
+go install github.com/aki-colt/music-cli/cmd/music@latest
+
+# 或从源码构建：
 go test -race ./...
 go vet ./...
 go build -o music ./cmd/music

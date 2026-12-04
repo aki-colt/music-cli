@@ -20,12 +20,12 @@ import (
 	_ "github.com/lib/pq"
 	_ "modernc.org/sqlite"
 
-	v1 "musiccli/api/v1"
-	"musiccli/internal/memory/ent"
-	"musiccli/internal/memory/ent/feedback"
-	"musiccli/internal/memory/ent/playlisttrack"
-	"musiccli/internal/memory/ent/track"
-	"musiccli/internal/memory/ent/tracktag"
+	v1 "github.com/aki-colt/music-cli/api/v1"
+	"github.com/aki-colt/music-cli/internal/memory/ent"
+	"github.com/aki-colt/music-cli/internal/memory/ent/feedback"
+	"github.com/aki-colt/music-cli/internal/memory/ent/playlisttrack"
+	"github.com/aki-colt/music-cli/internal/memory/ent/track"
+	"github.com/aki-colt/music-cli/internal/memory/ent/tracktag"
 )
 
 const (

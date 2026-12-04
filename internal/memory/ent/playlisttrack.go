@@ -4,7 +4,7 @@ package ent
 
 import (
 	"fmt"
-	"musiccli/internal/memory/ent/playlisttrack"
+	"github.com/aki-colt/music-cli/internal/memory/ent/playlisttrack"
 	"strings"
 	"time"
 

@@ -4,7 +4,7 @@ package ent
 
 import (
 	"fmt"
-	"musiccli/internal/memory/ent/tracktag"
+	"github.com/aki-colt/music-cli/internal/memory/ent/tracktag"
 	"strings"
 	"time"
 
