@@ -44,11 +44,22 @@ func (p *Provider) Recent(ctx context.Context, _ v1.HistoryWindow, page v1.PageR
 	return slicePage(events, offset, page.Limit), nil
 }
 
-func (p *Provider) Top(ctx context.Context, _ v1.HistoryWindow, page v1.PageRequest) (v1.Page[v1.TopTrack], error) {
+func (p *Provider) Top(ctx context.Context, window v1.HistoryWindow, page v1.PageRequest) (v1.Page[v1.TopTrack], error) {
 	uid, err := p.currentUserID(ctx)
 	if err != nil {
 		return v1.Page[v1.TopTrack]{}, err
 	}
+	offset, err := parseOffsetCursor(page.Cursor)
+	if err != nil {
+		return v1.Page[v1.TopTrack]{}, err
+	}
+	reqType := 1 // week
+	timeframe := "week"
+	if window.Range == "all" {
+		reqType = 0
+		timeframe = "all_time"
+	}
+
 	var resp struct {
 		WeekData []struct {
 			PlayCount int     `json:"playCount"`
@@ -59,34 +70,30 @@ func (p *Provider) Top(ctx context.Context, _ v1.HistoryWindow, page v1.PageRequ
 			Song      ncmSong `json:"song"`
 		} `json:"allData"`
 	}
-	// type=1 returns weekly top tracks; falls back to allData when present.
 	err = p.postWeAPI(ctx, "/weapi/v1/play/record", map[string]any{
 		"uid":  uid,
-		"type": 1,
+		"type": reqType,
 	}, &resp)
 	if err != nil {
 		return v1.Page[v1.TopTrack]{}, err
 	}
 
-	timeframe := "week"
 	src := resp.WeekData
-	if len(src) == 0 && len(resp.AllData) > 0 {
+	if reqType == 0 {
+		src = resp.AllData
+	} else if len(src) == 0 && len(resp.AllData) > 0 {
 		timeframe = "all_time"
 		src = resp.AllData
 	}
-	limit := page.Limit
-	if limit > len(src) {
-		limit = len(src)
-	}
-	items := make([]v1.TopTrack, 0, limit)
-	for i := 0; i < limit; i++ {
-		count := src[i].PlayCount
+	items := make([]v1.TopTrack, 0, len(src))
+	for i, entry := range src {
+		count := entry.PlayCount
 		items = append(items, v1.TopTrack{
-			Track:     src[i].Song.toTrack(),
+			Track:     entry.Song.toTrack(),
 			PlayCount: &count,
 			Rank:      i + 1,
 			Timeframe: timeframe,
 		})
 	}
-	return v1.NewPage(items, nil), nil
+	return slicePage(items, offset, page.Limit), nil
 }

@@ -64,11 +64,12 @@ Start platform authorization handoff (e.g. QR login URL). Never collects passwor
 Poll authorization status for <key>. When authorized, persists the session locally (0600).
 `,
 
-	"platform.track": `Usage: music [--json] [--provider ID] platform track <search|get|related>
+	"platform.track": `Usage: music [--json] [--provider ID] platform track <search|get|related|recommend>
 
   search [<query>] [filters]  Search platform catalog with structured filters/sort
   get <track-id>              Get exact track details
   related <track-id>          Discover related candidate tracks from a seed track
+  recommend                   Get personalized account-level track recommendations
 `,
 
 	"platform.track.search": `Usage: music [--json] [--provider ID] platform track search [<query>] [options]
@@ -95,6 +96,11 @@ Fetch exact details for a namespaced track ID (e.g. netease:track:186016).
 	"platform.track.related": `Usage: music [--json] platform track related <track-id> [--include-known] [--limit N] [--cursor TOKEN]
 
 Discover related candidate tracks seeded from an exact track ID.
+`,
+
+	"platform.track.recommend": `Usage: music [--json] [--provider ID] platform track recommend [--limit N] [--cursor TOKEN]
+
+Fetch personalized track recommendations for the authenticated account (e.g. daily recommendations).
 `,
 
 	"platform.category": `Usage: music [--json] [--provider ID] platform category <list|search>
@@ -193,9 +199,9 @@ Unlike one or more tracks on the platform. Use --stdin to read one track ID per 
 List recent play events for the authenticated account.
 `,
 
-	"platform.profile.top": `Usage: music [--json] [--provider ID] platform profile top [--since YYYY-MM-DD|RFC3339] [--limit N] [--cursor TOKEN]
+	"platform.profile.top": `Usage: music [--json] [--provider ID] platform profile top [--range week|all] [--since YYYY-MM-DD|RFC3339] [--limit N] [--cursor TOKEN]
 
-List top played tracks for the authenticated account.
+List top played tracks for the authenticated account (default range: week).
 `,
 
 	"platform.profile.taste": `Usage: music [--json] [--provider ID] platform profile taste [--since YYYY-MM-DD|RFC3339] [--limit N] [--cursor TOKEN]

@@ -35,6 +35,7 @@ go build -o music ./cmd/music
 | `platform track search [<query>] [--artist NAME] [--album NAME] [--time SPEC] [--duration SPEC] [--version TYPE] [--sort MODE]` | 平台目录搜索，支持结构化过滤与排序；传入当前平台不支持的参数时直接报 `UNSUPPORTED`（绝不静默忽略） |
 | `platform track get <track-id>` | 精确版本详情（含同作品其他版本与平台分类） |
 | `platform track related <track-id> [--include-known]` | 从精确版本发现相似候选 |
+| `platform track recommend` | 获取账号级个性化推荐曲目（如每日推荐及推荐理由） |
 | `platform category list` | 读取平台原生分类（只读） |
 | `platform category search <category-id>… [--mode all\|any]` | 按平台分类检索 |
 | `platform playlist list [--scope all\|mine\|saved\|likes]` | 列出个人/收藏/喜欢歌单 |
@@ -45,7 +46,8 @@ go build -o music ./cmd/music
 | `platform playlist add\|remove <playlist-id> <track-id>… [--stdin] [--dry-run]` | 批量增删歌单曲目，支持 `--stdin` 与预演 |
 | `platform playlist likes` | 读取喜欢列表 |
 | `platform playlist like\|unlike <track-id>… [--stdin] [--dry-run]` | 批量喜欢/取消喜欢，支持 `--stdin` 与预演 |
-| `platform profile recent\|top [--since YYYY-MM-DD\|RFC3339]` | 最近播放事件与听歌排行 |
+| `platform profile recent [--since YYYY-MM-DD\|RFC3339]` | 最近播放事件 |
+| `platform profile top [--range week\|all] [--since YYYY-MM-DD\|RFC3339]` | 听歌排行（支持周榜 `week` 与历史总榜 `all`） |
 | `platform profile taste [--since YYYY-MM-DD\|RFC3339]` | 平台侧口味摘要 |
 
 ### `memory`（本地 SQLite 认知层）

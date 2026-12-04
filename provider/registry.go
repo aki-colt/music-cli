@@ -99,6 +99,7 @@ func Inspect(ctx context.Context, p Provider) (v1.ProviderInfo, error) {
 		v1.CatalogSearch:      statusIf(implements[Catalog](p)),
 		v1.TrackGet:           statusIf(implements[Catalog](p)),
 		v1.DiscoverBySeed:     statusIf(implements[Discovery](p)),
+		v1.TrackRecommend:     statusIf(implements[Recommender](p)),
 		v1.PlatformCategories: statusIf(implements[Categories](p)),
 		v1.CategorySearch:     statusIf(implements[Categories](p)),
 		v1.PlaylistRead:       statusIf(implements[Library](p)),

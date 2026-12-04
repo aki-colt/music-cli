@@ -102,6 +102,7 @@ func (p *Provider) CapabilityStatus(context.Context) (map[v1.Capability]v1.Statu
 		return nil, nil
 	}
 	return map[v1.Capability]v1.Status{
+		v1.TrackRecommend: v1.RequiresAuth,
 		v1.PlaylistRead:   v1.RequiresAuth,
 		v1.PlaylistCreate: v1.RequiresAuth,
 		v1.PlaylistWrite:  v1.RequiresAuth,

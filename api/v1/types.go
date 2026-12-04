@@ -92,6 +92,7 @@ const (
 	TrackGet           Capability = "platform.track.get"
 	TrackVariants      Capability = "platform.track.variants"
 	DiscoverBySeed     Capability = "platform.track.related"
+	TrackRecommend     Capability = "platform.track.recommend"
 	PlatformCategories Capability = "platform.category.list"
 	CategorySearch     Capability = "platform.category.search"
 	PlaylistRead       Capability = "platform.playlist.read"
@@ -267,6 +268,7 @@ type TopTrack struct {
 
 type HistoryWindow struct {
 	Since *string `json:"since,omitempty"`
+	Range string  `json:"range,omitempty"` // week | all
 }
 
 type TasteSignal struct {

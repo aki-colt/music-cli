@@ -208,6 +208,40 @@ func (p *Provider) Related(ctx context.Context, seed v1.ID, _ bool, page v1.Page
 	return v1.NewPage(items, nil), nil
 }
 
+func (p *Provider) Recommend(ctx context.Context, page v1.PageRequest) (v1.Page[v1.Candidate], error) {
+	if _, err := p.currentUserID(ctx); err != nil {
+		return v1.Page[v1.Candidate]{}, err
+	}
+	offset, err := parseOffsetCursor(page.Cursor)
+	if err != nil {
+		return v1.Page[v1.Candidate]{}, err
+	}
+	var resp struct {
+		Data struct {
+			DailySongs []struct {
+				ncmSong
+				Reason string `json:"reason"`
+			} `json:"dailySongs"`
+		} `json:"data"`
+	}
+	if err := p.postWeAPI(ctx, "/weapi/v3/discovery/recommend/songs", map[string]any{}, &resp); err != nil {
+		return v1.Page[v1.Candidate]{}, err
+	}
+	items := make([]v1.Candidate, 0, len(resp.Data.DailySongs))
+	for _, s := range resp.Data.DailySongs {
+		reason := s.Reason
+		if reason == "" {
+			reason = "netease.daily_recommend"
+		}
+		items = append(items, v1.Candidate{
+			Track:             s.toTrack(),
+			MatchedCategories: []v1.Category{},
+			Reason:            reason,
+		})
+	}
+	return slicePage(items, offset, page.Limit), nil
+}
+
 func parseOffsetCursor(cursor string) (int, error) {
 	if cursor == "" {
 		return 0, nil

@@ -90,6 +90,9 @@ func invokePlatform(ctx context.Context, pID string, inv invocation, p provider.
 	if raw := inv.flags["since"]; raw != "" {
 		window.Since = &raw
 	}
+	if r := strings.ToLower(inv.flags["range"]); r != "" {
+		window.Range = r
+	}
 	write := v1.WriteOptions{DryRun: inv.flags["dry-run"] == "true"}
 
 	switch inv.command {
@@ -121,6 +124,10 @@ func invokePlatform(ctx context.Context, pID string, inv invocation, p provider.
 	case "platform.track.related":
 		if disc, ok := p.(provider.Discovery); ok {
 			return disc.Related(ctx, v1.ID(inv.args[0]), inv.flags["include-known"] == "true", inv.page)
+		}
+	case "platform.track.recommend":
+		if rec, ok := p.(provider.Recommender); ok {
+			return rec.Recommend(ctx, inv.page)
 		}
 	case "platform.category.list":
 		if cats, ok := p.(provider.Categories); ok {

@@ -46,6 +46,12 @@ type Discovery interface {
 	Related(ctx context.Context, seed v1.ID, includeKnown bool, page v1.PageRequest) (v1.Page[v1.Candidate], error)
 }
 
+// Recommender is an optional interface for account-scoped personalized track recommendations
+// (e.g. Netease daily recommended songs, QQ radar/guess-you-like).
+type Recommender interface {
+	Recommend(ctx context.Context, page v1.PageRequest) (v1.Page[v1.Candidate], error)
+}
+
 type Library interface {
 	Playlists(ctx context.Context, scope v1.PlaylistScope, page v1.PageRequest) (v1.Page[v1.Playlist], error)
 	Tracks(ctx context.Context, playlistID v1.ID, page v1.PageRequest) (v1.Page[v1.PlaylistEntry], error)

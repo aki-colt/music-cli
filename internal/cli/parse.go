@@ -28,6 +28,7 @@ var contracts = map[string]commandSpec{
 	"platform.track.search":    {min: 0, max: 1, cap: v1.CatalogSearch, paged: true, options: []string{"artist", "album", "time", "duration", "version", "sort"}},
 	"platform.track.get":       {min: 1, max: 1, cap: v1.TrackGet},
 	"platform.track.related":   {min: 1, max: 1, cap: v1.DiscoverBySeed, paged: true, options: []string{"include-known"}},
+	"platform.track.recommend": {min: 0, max: 0, cap: v1.TrackRecommend, paged: true},
 	"platform.category.list":   {min: 0, max: 0, cap: v1.PlatformCategories, paged: true},
 	"platform.category.search": {min: 1, max: 100, cap: v1.CategorySearch, paged: true, options: []string{"mode"}},
 	"platform.playlist.list":   {min: 0, max: 0, cap: v1.PlaylistRead, paged: true, options: []string{"scope"}},
@@ -41,7 +42,7 @@ var contracts = map[string]commandSpec{
 	"platform.playlist.like":   {min: 0, max: unlimitedArgs, cap: v1.LikesWrite, options: []string{"stdin", "dry-run"}},
 	"platform.playlist.unlike": {min: 0, max: unlimitedArgs, cap: v1.LikesWrite, options: []string{"stdin", "dry-run"}},
 	"platform.profile.recent":  {min: 0, max: 0, cap: v1.HistoryRecent, paged: true, options: []string{"since"}},
-	"platform.profile.top":     {min: 0, max: 0, cap: v1.HistoryTop, paged: true, options: []string{"since"}},
+	"platform.profile.top":     {min: 0, max: 0, cap: v1.HistoryTop, paged: true, options: []string{"since", "range"}},
 	"platform.profile.taste":   {min: 0, max: 0, cap: v1.TasteSnapshot, paged: true, options: []string{"since"}},
 
 	"memory.sync":      {min: 0, max: 1, options: []string{"likes"}},
@@ -70,6 +71,7 @@ var knownFlags = map[string]flagDef{
 	"stdin":         {isBool: true},
 	"include-known": {isBool: true},
 	"since":         {},
+	"range":         {},
 	"artist":        {},
 	"album":         {},
 	"time":          {},
@@ -273,6 +275,9 @@ func validateOptions(inv *invocation, spec commandSpec) *v1.Error {
 				return failure(v1.InvalidArgumentCode, "since must be a date or RFC3339 timestamp", nil)
 			}
 		}
+	}
+	if r := strings.ToLower(inv.flags["range"]); r != "" && r != "week" && r != "all" {
+		return failure(v1.InvalidArgumentCode, "range must be week or all", nil)
 	}
 	if action := inv.flags["action"]; action != "" && !v1.ValidFeedbackAction(action) {
 		return failure(v1.InvalidArgumentCode, "action must be accept, skip, or reject", nil)
