@@ -6,8 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"musiccli/internal/memory/ent/predicate"
-	"musiccli/internal/memory/ent/tracktag"
+	"github.com/aki-colt/music-cli/internal/memory/ent/predicate"
+	"github.com/aki-colt/music-cli/internal/memory/ent/tracktag"
 	"time"
 
 	"entgo.io/ent/dialect/sql"

@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	v1 "musiccli/api/v1"
-	"musiccli/provider"
+	v1 "github.com/aki-colt/music-cli/api/v1"
+	"github.com/aki-colt/music-cli/provider"
 )
 
 type stubProvider struct {

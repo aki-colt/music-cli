@@ -5,11 +5,11 @@ package enttest
 import (
 	"context"
 
-	"musiccli/internal/memory/ent"
+	"github.com/aki-colt/music-cli/internal/memory/ent"
 	// required by schema hooks.
-	_ "musiccli/internal/memory/ent/runtime"
+	_ "github.com/aki-colt/music-cli/internal/memory/ent/runtime"
 
-	"musiccli/internal/memory/ent/migrate"
+	"github.com/aki-colt/music-cli/internal/memory/ent/migrate"
 
 	"entgo.io/ent/dialect/sql/schema"
 )

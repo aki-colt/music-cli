@@ -21,6 +21,9 @@ Requires Go (`ent` ORM + pure-Go drivers, zero CGO). Local SQLite works out of t
 - `MUSIC_CLI_NETEASE_COOKIE`: Optional Netease session cookie (otherwise loaded from `~/.config/music-cli/sessions.json` after QR login)
 
 ```sh
+go install github.com/aki-colt/music-cli/cmd/music@latest
+
+# Or build from source:
 go test -race ./...
 go vet ./...
 go build -o music ./cmd/music

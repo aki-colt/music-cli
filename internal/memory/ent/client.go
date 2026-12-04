@@ -9,12 +9,12 @@ import (
 	"log"
 	"reflect"
 
-	"musiccli/internal/memory/ent/migrate"
+	"github.com/aki-colt/music-cli/internal/memory/ent/migrate"
 
-	"musiccli/internal/memory/ent/feedback"
-	"musiccli/internal/memory/ent/playlisttrack"
-	"musiccli/internal/memory/ent/track"
-	"musiccli/internal/memory/ent/tracktag"
+	"github.com/aki-colt/music-cli/internal/memory/ent/feedback"
+	"github.com/aki-colt/music-cli/internal/memory/ent/playlisttrack"
+	"github.com/aki-colt/music-cli/internal/memory/ent/track"
+	"github.com/aki-colt/music-cli/internal/memory/ent/tracktag"
 
 	"entgo.io/ent"
 	"entgo.io/ent/dialect"

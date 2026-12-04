@@ -1,4 +1,4 @@
-module musiccli
+module github.com/aki-colt/music-cli
 
 go 1.26.0
 

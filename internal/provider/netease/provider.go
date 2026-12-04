@@ -7,8 +7,8 @@ import (
 	"strings"
 	"sync"
 
-	v1 "musiccli/api/v1"
-	"musiccli/internal/session"
+	v1 "github.com/aki-colt/music-cli/api/v1"
+	"github.com/aki-colt/music-cli/internal/session"
 )
 
 const (

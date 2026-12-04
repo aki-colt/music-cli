@@ -7,7 +7,7 @@ package provider
 import (
 	"context"
 
-	v1 "musiccli/api/v1"
+	v1 "github.com/aki-colt/music-cli/api/v1"
 )
 
 // Provider is the minimal contract every music platform adapter must satisfy.

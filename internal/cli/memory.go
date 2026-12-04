@@ -7,8 +7,8 @@ import (
 	"io"
 	"strings"
 
-	v1 "musiccli/api/v1"
-	"musiccli/provider"
+	v1 "github.com/aki-colt/music-cli/api/v1"
+	"github.com/aki-colt/music-cli/provider"
 )
 
 func (a *App) executeMemory(ctx context.Context, inv invocation, stdin io.Reader) (string, any, *v1.Error) {

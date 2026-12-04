@@ -9,8 +9,8 @@ import (
 	"net/url"
 	"strings"
 
-	v1 "musiccli/api/v1"
-	"musiccli/internal/session"
+	v1 "github.com/aki-colt/music-cli/api/v1"
+	"github.com/aki-colt/music-cli/internal/session"
 )
 
 func (p *Provider) Status(ctx context.Context) (v1.AuthState, error) {

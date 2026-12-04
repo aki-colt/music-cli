@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	v1 "musiccli/api/v1"
+	v1 "github.com/aki-colt/music-cli/api/v1"
 )
 
 func (p *Provider) Recent(ctx context.Context, _ v1.HistoryWindow, page v1.PageRequest) (v1.Page[v1.PlayEvent], error) {

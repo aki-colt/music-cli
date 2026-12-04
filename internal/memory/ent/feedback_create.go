@@ -6,7 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"musiccli/internal/memory/ent/feedback"
+	"github.com/aki-colt/music-cli/internal/memory/ent/feedback"
 	"time"
 
 	"entgo.io/ent/dialect/sql"

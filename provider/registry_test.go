@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	v1 "musiccli/api/v1"
+	v1 "github.com/aki-colt/music-cli/api/v1"
 )
 
 type minimalProvider struct {

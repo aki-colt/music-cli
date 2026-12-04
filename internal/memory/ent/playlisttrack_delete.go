@@ -4,8 +4,8 @@ package ent
 
 import (
 	"context"
-	"musiccli/internal/memory/ent/playlisttrack"
-	"musiccli/internal/memory/ent/predicate"
+	"github.com/aki-colt/music-cli/internal/memory/ent/playlisttrack"
+	"github.com/aki-colt/music-cli/internal/memory/ent/predicate"
 
 	"entgo.io/ent/dialect/sql"
 	"entgo.io/ent/dialect/sql/sqlgraph"

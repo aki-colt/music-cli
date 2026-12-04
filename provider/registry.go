@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"sort"
 
-	v1 "musiccli/api/v1"
+	v1 "github.com/aki-colt/music-cli/api/v1"
 )
 
 // Registry holds registered music platform providers keyed by their ID.
