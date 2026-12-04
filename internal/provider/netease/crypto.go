@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/md5"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -11,6 +12,7 @@ import (
 	"fmt"
 	"math/big"
 	"net/url"
+	"strings"
 )
 
 const (
@@ -18,6 +20,7 @@ const (
 	weAPIIV         = "0102030405060708"
 	weAPIPubKeyHex  = "010001"
 	weAPIModulusHex = "00e0b509f6259df8642dbc35662901477df22677ec152b5ff68ace615bb7b725152b3ab17a876aea8a5aa76d2e417629ec4ee341f56135fccf695280104e0312ecbda92557c93870114af6c9d05c4f7f0c3685b7a46bee255932575cce10b424d813cfe4875d3e82047b97ddef52741d546b8e289dc6935b3ece0462db0a22b8e7"
+	eAPIKey         = "e82ckenh8dichen8"
 )
 
 var (
@@ -99,4 +102,35 @@ func rsaEncryptReversed(secret []byte) string {
 		out = string(bytes.Repeat([]byte{'0'}, 256-len(out))) + out
 	}
 	return out
+}
+
+// encryptEAPI encrypts a payload for Netease interface3 /eapi/* endpoints.
+func encryptEAPI(apiPath string, payload any) (url.Values, error) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("marshal eapi payload: %w", err)
+	}
+	digest := md5.Sum([]byte("nobody" + apiPath + "use" + string(raw) + "md5forencrypt"))
+	plain := fmt.Sprintf("%s-36cd479b6b5-%s-36cd479b6b5-%s", apiPath, string(raw), hex.EncodeToString(digest[:]))
+	encrypted, err := aesECBEncrypt([]byte(plain), []byte(eAPIKey))
+	if err != nil {
+		return nil, err
+	}
+	form := url.Values{}
+	form.Set("params", strings.ToUpper(hex.EncodeToString(encrypted)))
+	return form, nil
+}
+
+func aesECBEncrypt(plain, key []byte) ([]byte, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	padded := pkcs7Pad(plain, block.BlockSize())
+	out := make([]byte, len(padded))
+	bs := block.BlockSize()
+	for i := 0; i < len(padded); i += bs {
+		block.Encrypt(out[i:i+bs], padded[i:i+bs])
+	}
+	return out, nil
 }

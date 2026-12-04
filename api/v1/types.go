@@ -285,7 +285,15 @@ type AuthState struct {
 type AuthorizationStart struct {
 	Provider   string `json:"provider"`
 	Method     string `json:"method"`
+	Key        string `json:"key,omitempty"`
 	HandoffURL string `json:"handoff_url"` // Hand off to the user; never collect secrets in CLI.
+}
+
+type AuthPollResult struct {
+	Provider    string `json:"provider"`
+	State       string `json:"state"` // pending | scanned | authorized | expired
+	Authorized  bool   `json:"authorized"`
+	Description string `json:"description,omitempty"`
 }
 
 // MemoryTag represents a normalized local multi-dimensional tag (namespace:value).

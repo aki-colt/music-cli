@@ -61,6 +61,11 @@ func (p *Provider) Playlists(ctx context.Context, scope v1.PlaylistScope, page v
 			EntryCount: &count,
 		})
 	}
+	if len(items) > page.Limit {
+		items = items[:page.Limit]
+		token := strconv.Itoa(offset + len(items))
+		return v1.NewPage(items, &token), nil
+	}
 	var next *string
 	if resp.More && len(resp.Playlist) > 0 {
 		token := strconv.Itoa(offset + len(resp.Playlist))

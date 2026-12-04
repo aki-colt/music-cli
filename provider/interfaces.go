@@ -81,6 +81,11 @@ type Auth interface {
 	Begin(ctx context.Context) (v1.AuthorizationStart, error)
 }
 
+// AuthPoller is an optional interface for providers supporting QR/device-code polling.
+type AuthPoller interface {
+	Poll(ctx context.Context, key string) (v1.AuthPollResult, error)
+}
+
 // MemoryStore persists lightweight track metadata snapshots, multi-dimensional
 // tags, and recommendation feedback locally (e.g. SQLite). It never stores audio.
 type MemoryStore interface {

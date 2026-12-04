@@ -102,6 +102,10 @@ func invokePlatform(ctx context.Context, pID string, inv invocation, p provider.
 		if auth, ok := p.(provider.Auth); ok {
 			return auth.Begin(ctx)
 		}
+	case "platform.auth.poll":
+		if poller, ok := p.(provider.AuthPoller); ok {
+			return poller.Poll(ctx, inv.args[0])
+		}
 	case "platform.track.search":
 		if cat, ok := p.(provider.Catalog); ok {
 			q := buildTrackSearchQuery(inv)

@@ -23,6 +23,7 @@ var contracts = map[string]commandSpec{
 	"platform.list":            {min: 0, max: 0},
 	"platform.auth.status":     {min: 0, max: 0},
 	"platform.auth.begin":      {min: 0, max: 0, cap: v1.AccountAuth},
+	"platform.auth.poll":       {min: 1, max: 1, cap: v1.AccountAuth},
 	"platform.track.search":    {min: 0, max: 1, cap: v1.CatalogSearch, paged: true, options: []string{"artist", "album", "time", "duration", "version", "sort"}},
 	"platform.track.get":       {min: 1, max: 1, cap: v1.TrackGet},
 	"platform.track.related":   {min: 1, max: 1, cap: v1.DiscoverBySeed, paged: true, options: []string{"include-known"}},

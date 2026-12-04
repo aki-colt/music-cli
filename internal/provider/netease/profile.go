@@ -11,6 +11,10 @@ func (p *Provider) Recent(ctx context.Context, _ v1.HistoryWindow, page v1.PageR
 	if _, err := p.currentUserID(ctx); err != nil {
 		return v1.Page[v1.PlayEvent]{}, err
 	}
+	offset, err := parseOffsetCursor(page.Cursor)
+	if err != nil {
+		return v1.Page[v1.PlayEvent]{}, err
+	}
 	var resp struct {
 		Data struct {
 			List []struct {
@@ -19,8 +23,8 @@ func (p *Provider) Recent(ctx context.Context, _ v1.HistoryWindow, page v1.PageR
 			} `json:"list"`
 		} `json:"data"`
 	}
-	err := p.postWeAPI(ctx, "/weapi/play-record/song/list", map[string]any{
-		"limit": page.Limit,
+	err = p.postWeAPI(ctx, "/weapi/play-record/song/list", map[string]any{
+		"limit": 300,
 	}, &resp)
 	if err != nil {
 		return v1.Page[v1.PlayEvent]{}, err
@@ -37,7 +41,7 @@ func (p *Provider) Recent(ctx context.Context, _ v1.HistoryWindow, page v1.PageR
 			PlayedAt: playedAt,
 		})
 	}
-	return v1.NewPage(events, nil), nil
+	return slicePage(events, offset, page.Limit), nil
 }
 
 func (p *Provider) Top(ctx context.Context, _ v1.HistoryWindow, page v1.PageRequest) (v1.Page[v1.TopTrack], error) {

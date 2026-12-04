@@ -110,7 +110,7 @@ func (p *Provider) Search(ctx context.Context, query v1.TrackSearchQuery, page v
 			SongCount int       `json:"songCount"`
 		} `json:"result"`
 	}
-	err = p.postWeAPI(ctx, "/weapi/cloudsearch/get/web", map[string]any{
+	err = p.postEAPI(ctx, "/eapi/cloudsearch/pc", map[string]any{
 		"s":      keywords,
 		"type":   1,
 		"limit":  page.Limit,

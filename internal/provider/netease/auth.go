@@ -2,9 +2,15 @@ package netease
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
 
 	v1 "musiccli/api/v1"
+	"musiccli/internal/session"
 )
 
 func (p *Provider) Status(ctx context.Context) (v1.AuthState, error) {
@@ -46,20 +52,117 @@ func (p *Provider) Status(ctx context.Context) (v1.AuthState, error) {
 }
 
 func (p *Provider) Begin(ctx context.Context) (v1.AuthorizationStart, error) {
-	var resp struct {
-		Unikey string `json:"unikey"`
-	}
-	if err := p.postWeAPI(ctx, "/weapi/login/qrcode/unikey", map[string]any{"type": 1}, &resp); err != nil {
+	form := url.Values{}
+	form.Set("type", "3")
+	body, _, err := p.postQRForm(ctx, "/api/login/qrcode/unikey", form)
+	if err != nil {
 		return v1.AuthorizationStart{}, err
 	}
-	if resp.Unikey == "" {
-		return v1.AuthorizationStart{}, &v1.Error{Code: v1.UpstreamCode, Message: "netease returned empty QR unikey"}
+	var resp struct {
+		Code   int    `json:"code"`
+		Unikey string `json:"unikey"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return v1.AuthorizationStart{}, &v1.Error{Code: v1.UpstreamCode, Message: "invalid json from qr unikey"}
+	}
+	if resp.Code != 200 || resp.Unikey == "" {
+		return v1.AuthorizationStart{}, mapAPIError(apiEnvelope{Code: resp.Code}, "/api/login/qrcode/unikey")
 	}
 	return v1.AuthorizationStart{
 		Provider:   ProviderID,
 		Method:     "qr",
-		HandoffURL: "https://music.163.com/login?codekey=" + resp.Unikey,
+		Key:        resp.Unikey,
+		HandoffURL: "https://music.163.com/login?codekey=" + url.QueryEscape(resp.Unikey),
 	}, nil
+}
+
+func (p *Provider) Poll(ctx context.Context, key string) (v1.AuthPollResult, error) {
+	form := url.Values{}
+	form.Set("key", strings.TrimSpace(key))
+	form.Set("type", "3")
+	body, cookies, err := p.postQRForm(ctx, "/api/login/qrcode/client/login", form)
+	if err != nil {
+		return v1.AuthPollResult{}, err
+	}
+	var payload struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+		Cookie  string `json:"cookie"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return v1.AuthPollResult{}, &v1.Error{Code: v1.UpstreamCode, Message: "invalid json from qr poll"}
+	}
+
+	switch payload.Code {
+	case 800:
+		return v1.AuthPollResult{Provider: ProviderID, State: "expired", Authorized: false, Description: payload.Message}, nil
+	case 801:
+		return v1.AuthPollResult{Provider: ProviderID, State: "pending", Authorized: false, Description: payload.Message}, nil
+	case 802:
+		return v1.AuthPollResult{Provider: ProviderID, State: "scanned", Authorized: false, Description: payload.Message}, nil
+	case 803:
+		cookieStr := mergeSetCookies(cookies, payload.Cookie)
+		if cookieStr != "" {
+			p.cookie = cookieStr
+			if err := session.Save(ProviderID, cookieStr); err != nil {
+				return v1.AuthPollResult{}, &v1.Error{Code: v1.InternalCode, Message: fmt.Sprintf("authorized but failed to save session: %v", err)}
+			}
+		}
+		return v1.AuthPollResult{Provider: ProviderID, State: "authorized", Authorized: true, Description: "session saved locally"}, nil
+	default:
+		return v1.AuthPollResult{}, mapAPIError(apiEnvelope{Code: payload.Code, Message: payload.Message}, "/api/login/qrcode/client/login")
+	}
+}
+
+func (p *Provider) postQRForm(ctx context.Context, path string, form url.Values) ([]byte, []*http.Cookie, error) {
+	base := p.qrBaseURL
+	if base == "" {
+		base = p.baseURL
+	}
+	endpoint := strings.TrimRight(base, "/") + path
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, nil, &v1.Error{Code: v1.InternalCode, Message: err.Error()}
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Referer", defaultReferer)
+	req.Header.Set("User-Agent", desktopUserAgent)
+	req.Header.Set("X-Real-IP", "211.161.244.70")
+
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		return nil, nil, &v1.Error{Code: v1.UpstreamCode, Message: fmt.Sprintf("netease qr request failed: %v", err)}
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, nil, &v1.Error{Code: v1.UpstreamCode, Message: "failed to read qr response"}
+	}
+	if resp.StatusCode >= 400 {
+		return nil, nil, &v1.Error{Code: v1.UpstreamCode, Message: fmt.Sprintf("netease qr returned HTTP %d", resp.StatusCode)}
+	}
+	return body, resp.Cookies(), nil
+}
+
+func mergeSetCookies(cookies []*http.Cookie, fallback string) string {
+	vals := map[string]string{}
+	for _, part := range strings.Split(fallback, ";") {
+		k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if ok && k != "" && v != "" {
+			vals[strings.TrimSpace(k)] = strings.TrimSpace(v)
+		}
+	}
+	for _, c := range cookies {
+		if c.Name != "" && c.Value != "" {
+			vals[c.Name] = c.Value
+		}
+	}
+	parts := make([]string, 0, len(vals))
+	for k, v := range vals {
+		parts = append(parts, k+"="+v)
+	}
+	return strings.Join(parts, "; ")
 }
 
 func (p *Provider) currentUserID(ctx context.Context) (int64, error) {

@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	v1 "musiccli/api/v1"
+	"musiccli/internal/session"
 )
 
 const (
@@ -23,7 +24,10 @@ type Option func(*Provider)
 func WithBaseURL(baseURL string) Option {
 	return func(p *Provider) {
 		if strings.TrimSpace(baseURL) != "" {
-			p.baseURL = strings.TrimRight(baseURL, "/")
+			clean := strings.TrimRight(baseURL, "/")
+			p.baseURL = clean
+			p.eapiBaseURL = clean
+			p.qrBaseURL = clean
 		}
 	}
 }
@@ -46,9 +50,11 @@ func WithCookie(cookie string) Option {
 
 // Provider implements musiccli/provider interfaces for Netease Cloud Music.
 type Provider struct {
-	baseURL    string
-	httpClient *http.Client
-	cookie     string
+	baseURL     string
+	eapiBaseURL string
+	qrBaseURL   string
+	httpClient  *http.Client
+	cookie      string
 
 	uidMu  sync.Mutex
 	uidVal int64
@@ -58,8 +64,10 @@ type Provider struct {
 // New creates a Netease Provider with functional options.
 func New(opts ...Option) *Provider {
 	p := &Provider{
-		baseURL:    defaultBaseURL,
-		httpClient: defaultHTTPClient(),
+		baseURL:     defaultBaseURL,
+		eapiBaseURL: defaultEAPIBaseURL,
+		qrBaseURL:   defaultQRBaseURL,
+		httpClient:  defaultHTTPClient(),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -69,9 +77,16 @@ func New(opts ...Option) *Provider {
 	return p
 }
 
-// NewFromEnv creates a Netease Provider configured from environment variables.
+// NewFromEnv creates a Netease Provider configured from environment variables
+// or the local persisted session store.
 func NewFromEnv() *Provider {
-	return New(WithCookie(os.Getenv(EnvCookie)))
+	cookie := strings.TrimSpace(os.Getenv(EnvCookie))
+	if cookie == "" {
+		if saved, err := session.Load(ProviderID); err == nil && saved != "" {
+			cookie = saved
+		}
+	}
+	return New(WithCookie(cookie))
 }
 
 func (p *Provider) ID() string          { return ProviderID }

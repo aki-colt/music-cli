@@ -13,15 +13,34 @@ import (
 )
 
 const (
-	defaultBaseURL   = "https://music.163.com"
-	defaultReferer   = "https://music.163.com/"
-	defaultUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+	defaultBaseURL     = "https://music.163.com"
+	defaultEAPIBaseURL = "https://interface3.music.163.com"
+	defaultQRBaseURL   = "https://interface.music.163.com"
+	defaultReferer     = "https://music.163.com/"
+	defaultUserAgent   = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+	desktopUserAgent   = "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36 Chrome/91.0.4472.164 NeteaseMusicDesktop/3.0.18.203152"
 )
 
 type apiEnvelope struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
 	Msg     string `json:"msg"`
+}
+
+func (p *Provider) postEAPI(ctx context.Context, eapiPath string, payload map[string]any, out any) error {
+	if payload == nil {
+		payload = map[string]any{}
+	}
+	signPath := strings.Replace(eapiPath, "/eapi/", "/api/", 1)
+	form, err := encryptEAPI(signPath, payload)
+	if err != nil {
+		return &v1.Error{Code: v1.InternalCode, Message: "failed to encrypt netease eapi request", Details: map[string]any{"provider": ProviderID}}
+	}
+	base := p.eapiBaseURL
+	if base == "" {
+		base = p.baseURL
+	}
+	return p.doFormPost(ctx, strings.TrimRight(base, "/")+eapiPath, eapiPath, form.Encode(), out)
 }
 
 func (p *Provider) postWeAPI(ctx context.Context, path string, payload map[string]any, out any) error {
@@ -35,9 +54,11 @@ func (p *Provider) postWeAPI(ctx context.Context, path string, payload map[strin
 	if err != nil {
 		return &v1.Error{Code: v1.InternalCode, Message: "failed to encrypt netease request", Details: map[string]any{"provider": ProviderID}}
 	}
+	return p.doFormPost(ctx, strings.TrimRight(p.baseURL, "/")+path, path, form.Encode(), out)
+}
 
-	endpoint := strings.TrimRight(p.baseURL, "/") + path
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+func (p *Provider) doFormPost(ctx context.Context, endpoint, path, encodedForm string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(encodedForm))
 	if err != nil {
 		return &v1.Error{Code: v1.InternalCode, Message: err.Error(), Details: map[string]any{"provider": ProviderID}}
 	}

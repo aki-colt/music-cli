@@ -20,8 +20,13 @@ func newMockNeteaseServer(t *testing.T, handlers map[string]func(w http.Response
 		if err := r.ParseForm(); err != nil {
 			t.Errorf("parse form failed: %v", err)
 		}
-		if r.Form.Get("params") == "" || r.Form.Get("encSecKey") == "" {
-			t.Errorf("missing weapi encrypted fields on %s", r.URL.Path)
+		if len(r.URL.Path) >= 6 && (r.URL.Path[:6] == "/weapi" || r.URL.Path[:5] == "/eapi") {
+			if r.Form.Get("params") == "" {
+				t.Errorf("missing encrypted params on %s", r.URL.Path)
+			}
+			if r.URL.Path[:6] == "/weapi" && r.Form.Get("encSecKey") == "" {
+				t.Errorf("missing weapi encSecKey on %s", r.URL.Path)
+			}
 		}
 		h, ok := handlers[r.URL.Path]
 		if !ok {
@@ -62,7 +67,7 @@ func TestNeteaseCapabilitiesWithoutSession(t *testing.T) {
 
 func TestNeteaseCatalogDiscoveryCategoriesAndAuth(t *testing.T) {
 	srv := newMockNeteaseServer(t, map[string]func(http.ResponseWriter, *http.Request){
-		"/weapi/cloudsearch/get/web": func(w http.ResponseWriter, _ *http.Request) {
+		"/eapi/cloudsearch/pc": func(w http.ResponseWriter, _ *http.Request) {
 			writeJSON(t, w, map[string]any{
 				"code": 200,
 				"result": map[string]any{
@@ -118,7 +123,7 @@ func TestNeteaseCatalogDiscoveryCategoriesAndAuth(t *testing.T) {
 				"profile": map[string]any{"userId": 10086, "nickname": "Aki"},
 			})
 		},
-		"/weapi/login/qrcode/unikey": func(w http.ResponseWriter, _ *http.Request) {
+		"/api/login/qrcode/unikey": func(w http.ResponseWriter, _ *http.Request) {
 			writeJSON(t, w, map[string]any{"code": 200, "unikey": "qr-key-abc"})
 		},
 	})
