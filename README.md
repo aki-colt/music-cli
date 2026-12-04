@@ -12,13 +12,16 @@
 
 ## 构建和运行
 
-核心使用 Go 标准库，需要 Go 1.22 或更高版本。
+核心使用 Go（`ent` ORM + 纯 Go 驱动，零 CGO 依赖），默认开箱即用本地 SQLite，也支持通过环境变量无缝切换至 PostgreSQL 或 MariaDB/MySQL：
+
+- `MUSIC_CLI_DB_DRIVER`：`sqlite`（默认）| `postgres` | `mysql`（兼容 MariaDB）
+- `MUSIC_CLI_DB_DSN` / `MUSIC_CLI_DB`：数据库连接串或本地 SQLite 路径（默认 `$XDG_DATA_HOME/music-cli/memory.db`）
 
 ```sh
-go test ./...
+go test -race ./...
 go vet ./...
 go build -o music ./cmd/music
-./music --help
+./music guide
 ./music --json platform list
 ```
 
