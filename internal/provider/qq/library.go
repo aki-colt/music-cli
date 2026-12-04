@@ -219,6 +219,32 @@ func (p *Provider) Likes(ctx context.Context, page v1.PageRequest) (v1.Page[v1.L
 	return v1.NewPage(likes, next), nil
 }
 
+type qqWriteResp struct {
+	RetCode int    `json:"retCode"`
+	Msg     string `json:"msg"`
+	TID     int64  `json:"tid"`
+	DirID   int64  `json:"dirId"`
+	Result  struct {
+		TID   int64 `json:"tid"`
+		DirID int64 `json:"dirId"`
+	} `json:"result"`
+}
+
+func checkWriteRetCode(resp qqWriteResp, op string) error {
+	if resp.RetCode != 0 {
+		msg := resp.Msg
+		if msg == "" {
+			msg = fmt.Sprintf("qq write failed with retCode %d", resp.RetCode)
+		}
+		return &v1.Error{
+			Code:    v1.UpstreamCode,
+			Message: msg,
+			Details: map[string]any{"provider": ProviderID, "op": op, "ret_code": resp.RetCode},
+		}
+	}
+	return nil
+}
+
 func (p *Provider) CreatePlaylist(ctx context.Context, name string, options v1.WriteOptions) (v1.WriteResult, error) {
 	if _, err := p.requireUIN(ctx); err != nil {
 		return v1.WriteResult{}, err
@@ -227,17 +253,24 @@ func (p *Provider) CreatePlaylist(ctx context.Context, name string, options v1.W
 		would := true
 		return v1.WriteResult{Changed: false, WouldChange: &would, DryRun: true}, nil
 	}
-	var resp struct {
-		TID   int64 `json:"tid"`
-		DirID int64 `json:"dirId"`
-	}
+	var resp qqWriteResp
 	err := p.callMusicu(ctx, "req_create", "music.musicasset.PlaylistBaseWrite", "AddPlaylist", map[string]any{
-		"dirName": name,
+		"bFmtUtf8": true,
+		"dirName":  name,
 	}, &resp)
 	if err != nil {
 		return v1.WriteResult{}, err
 	}
-	idVal := resp.TID
+	if err := checkWriteRetCode(resp, "PlaylistBaseWrite.AddPlaylist"); err != nil {
+		return v1.WriteResult{}, err
+	}
+	idVal := resp.Result.TID
+	if idVal <= 0 {
+		idVal = resp.TID
+	}
+	if idVal <= 0 {
+		idVal = resp.Result.DirID
+	}
 	if idVal <= 0 {
 		idVal = resp.DirID
 	}
@@ -258,14 +291,18 @@ func (p *Provider) DeletePlaylist(ctx context.Context, playlistID v1.ID, options
 		would := true
 		return v1.WriteResult{Changed: false, WouldChange: &would, DryRun: true, PlaylistID: &playlistID}, nil
 	}
-	var dirParam any = pidNative
-	if numID, parseErr := strconv.ParseInt(pidNative, 10, 64); parseErr == nil {
-		dirParam = numID
+	dirParam, err := p.resolveDirID(ctx, pidNative)
+	if err != nil {
+		return v1.WriteResult{}, err
 	}
+	var resp qqWriteResp
 	err = p.callMusicu(ctx, "req_delete", "music.musicasset.PlaylistBaseWrite", "DelPlaylist", map[string]any{
 		"dirId": dirParam,
-	}, nil)
+	}, &resp)
 	if err != nil {
+		return v1.WriteResult{}, err
+	}
+	if err := checkWriteRetCode(resp, "PlaylistBaseWrite.DelPlaylist"); err != nil {
 		return v1.WriteResult{}, err
 	}
 	would := true
@@ -293,13 +330,13 @@ func (p *Provider) SetPlaylistEntries(ctx context.Context, playlistID v1.ID, tra
 		return v1.BatchWriteResult{}, &v1.Error{Code: v1.InvalidIDCode, Message: err.Error()}
 	}
 
-	songInfos := make([]map[string]any, 0, len(trackIDs))
+	nativeTrackIDs := make([]string, 0, len(trackIDs))
 	for _, tid := range trackIDs {
 		_, nid, err := v1.ParseID(string(tid), v1.TrackKind)
 		if err != nil {
 			return v1.BatchWriteResult{}, &v1.Error{Code: v1.InvalidIDCode, Message: err.Error()}
 		}
-		songInfos = append(songInfos, buildSongInfoParam(nid))
+		nativeTrackIDs = append(nativeTrackIDs, nid)
 	}
 
 	if options.DryRun {
@@ -312,19 +349,32 @@ func (p *Provider) SetPlaylistEntries(ctx context.Context, playlistID v1.ID, tra
 		return v1.NewBatchWriteResult(items), nil
 	}
 
+	dirParam, err := p.resolveDirID(ctx, pidNative)
+	if err != nil {
+		return v1.BatchWriteResult{}, err
+	}
+	songInfos := make([]map[string]any, 0, len(nativeTrackIDs))
+	for _, nid := range nativeTrackIDs {
+		info, err := p.resolveSongInfoParam(ctx, nid)
+		if err != nil {
+			return v1.BatchWriteResult{}, err
+		}
+		songInfos = append(songInfos, info)
+	}
+
 	method := "DelSonglist"
 	if present {
 		method = "AddSonglist"
 	}
-	var dirParam any = pidNative
-	if numID, parseErr := strconv.ParseInt(pidNative, 10, 64); parseErr == nil {
-		dirParam = numID
-	}
+	var resp qqWriteResp
 	err = p.callMusicu(ctx, "req_mutate", "music.musicasset.PlaylistDetailWrite", method, map[string]any{
 		"dirId":      dirParam,
 		"v_songInfo": songInfos,
-	}, nil)
+	}, &resp)
 	if err != nil {
+		return v1.BatchWriteResult{}, err
+	}
+	if err := checkWriteRetCode(resp, "PlaylistDetailWrite."+method); err != nil {
 		return v1.BatchWriteResult{}, err
 	}
 
@@ -354,13 +404,13 @@ func (p *Provider) SetLikedBatch(ctx context.Context, trackIDs []v1.ID, present 
 	if _, err := p.requireUIN(ctx); err != nil {
 		return v1.BatchWriteResult{}, err
 	}
-	songInfos := make([]map[string]any, 0, len(trackIDs))
+	nativeTrackIDs := make([]string, 0, len(trackIDs))
 	for _, tid := range trackIDs {
 		_, nid, err := v1.ParseID(string(tid), v1.TrackKind)
 		if err != nil {
 			return v1.BatchWriteResult{}, &v1.Error{Code: v1.InvalidIDCode, Message: err.Error()}
 		}
-		songInfos = append(songInfos, buildSongInfoParam(nid))
+		nativeTrackIDs = append(nativeTrackIDs, nid)
 	}
 
 	if options.DryRun {
@@ -372,15 +422,28 @@ func (p *Provider) SetLikedBatch(ctx context.Context, trackIDs []v1.ID, present 
 		return v1.NewBatchWriteResult(items), nil
 	}
 
+	songInfos := make([]map[string]any, 0, len(nativeTrackIDs))
+	for _, nid := range nativeTrackIDs {
+		info, err := p.resolveSongInfoParam(ctx, nid)
+		if err != nil {
+			return v1.BatchWriteResult{}, err
+		}
+		songInfos = append(songInfos, info)
+	}
+
 	method := "DelSonglist"
 	if present {
 		method = "AddSonglist"
 	}
+	var resp qqWriteResp
 	err := p.callMusicu(ctx, "req_like", "music.musicasset.PlaylistDetailWrite", method, map[string]any{
 		"dirId":      qqLikesDirID,
 		"v_songInfo": songInfos,
-	}, nil)
+	}, &resp)
 	if err != nil {
+		return v1.BatchWriteResult{}, err
+	}
+	if err := checkWriteRetCode(resp, "PlaylistDetailWrite."+method); err != nil {
 		return v1.BatchWriteResult{}, err
 	}
 
@@ -393,9 +456,49 @@ func (p *Provider) SetLikedBatch(ctx context.Context, trackIDs []v1.ID, present 
 	return v1.NewBatchWriteResult(items), nil
 }
 
-func buildSongInfoParam(nativeID string) map[string]any {
-	if numID, err := strconv.ParseInt(nativeID, 10, 64); err == nil && numID > 0 {
-		return map[string]any{"songType": 0, "songId": numID}
+// resolveDirID maps a playlist tid (large integer) to its writable dirId when needed.
+func (p *Provider) resolveDirID(ctx context.Context, pidNative string) (any, error) {
+	numID, err := strconv.ParseInt(pidNative, 10, 64)
+	if err != nil || numID <= 0 {
+		return pidNative, nil
 	}
-	return map[string]any{"songType": 0, "songMid": nativeID}
+	if numID <= 10000 {
+		return numID, nil
+	}
+	var diss struct {
+		DirInfo struct {
+			DirID int64 `json:"dirid"`
+		} `json:"dirinfo"`
+	}
+	if err := p.callMusicu(ctx, "req_dir", "music.srfDissInfo.aiDissInfo", "uniform_get_Dissinfo", map[string]any{
+		"disstid":      numID,
+		"song_begin":   0,
+		"song_num":     1,
+		"onlysonglist": 0,
+	}, &diss); err == nil && diss.DirInfo.DirID > 0 {
+		return diss.DirInfo.DirID, nil
+	}
+	return numID, nil
+}
+
+// resolveSongInfoParam resolves a track MID to its numeric songId/songType required by QQ write RPCs.
+func (p *Provider) resolveSongInfoParam(ctx context.Context, nativeID string) (map[string]any, error) {
+	if numID, err := strconv.ParseInt(nativeID, 10, 64); err == nil && numID > 0 {
+		return map[string]any{"songType": 0, "songId": numID}, nil
+	}
+	var detail struct {
+		TrackInfo struct {
+			ID   int64 `json:"id"`
+			Type int   `json:"type"`
+		} `json:"track_info"`
+	}
+	if err := p.callMusicu(ctx, "req_song_id", "music.pf_song_detail_svr", "get_song_detail_yqq", map[string]any{
+		"song_mid": nativeID,
+	}, &detail); err != nil {
+		return nil, err
+	}
+	if detail.TrackInfo.ID <= 0 {
+		return nil, &v1.Error{Code: v1.NotFoundCode, Message: "track not found", Details: map[string]any{"track_id": nativeID}}
+	}
+	return map[string]any{"songType": detail.TrackInfo.Type, "songId": detail.TrackInfo.ID}, nil
 }
