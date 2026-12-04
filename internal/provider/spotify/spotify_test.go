@@ -2,12 +2,12 @@ package spotify
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,8 +19,53 @@ import (
 
 func newMockSpotifyServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
 	t.Helper()
+	appCfg := base64.StdEncoding.EncodeToString([]byte(`{"clientVersion":"1.2.99.test"}`))
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := r.Header.Get("Authorization"); got != "Bearer test-token" {
+		switch r.URL.Path {
+		case "/":
+			http.SetCookie(w, &http.Cookie{Name: "sp_t", Value: "test-device-id"})
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = fmt.Fprintf(w, `<html><script id="appServerConfig" type="text/plain">%s</script></html>`, appCfg)
+			return
+		case "/api/token":
+			w.Header().Set("Content-Type", "application/json")
+			cookie := r.Header.Get("Cookie")
+			if strings.Contains(cookie, "sp_dc=valid-sp-dc") {
+				writeJSON(t, w, map[string]any{
+					"accessToken": "test-user-token",
+					"clientId":    "web-client-id",
+					"isAnonymous": false,
+				})
+				return
+			}
+			writeJSON(t, w, map[string]any{
+				"accessToken": "test-anon-token",
+				"clientId":    "web-client-id",
+				"isAnonymous": true,
+			})
+			return
+		case "/v1/clienttoken":
+			w.Header().Set("Content-Type", "application/json")
+			writeJSON(t, w, map[string]any{
+				"granted_token": map[string]any{"token": "test-client-token"},
+			})
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/embed/track/") {
+			handler(w, r)
+			return
+		}
+		if r.URL.Path == "/pathfinder/v2/query" {
+			if got := r.Header.Get("Client-Token"); got != "test-client-token" {
+				w.WriteHeader(http.StatusUnauthorized)
+				writeJSON(t, w, map[string]any{"error": map[string]any{"status": 401, "message": "Missing client token"}})
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			handler(w, r)
+			return
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer test-user-token" {
 			w.WriteHeader(http.StatusUnauthorized)
 			writeJSON(t, w, map[string]any{"error": map[string]any{"status": 401, "message": "Invalid access token"}})
 			return
@@ -51,7 +96,7 @@ func sampleTrackJSON(id, name string) map[string]any {
 	}
 }
 
-func TestSpotifyCapabilitiesWithoutAndWithToken(t *testing.T) {
+func TestSpotifyCapabilitiesWithoutAndWithCookie(t *testing.T) {
 	ctx := context.Background()
 
 	unauth := New()
@@ -63,8 +108,13 @@ func TestSpotifyCapabilitiesWithoutAndWithToken(t *testing.T) {
 		t.Fatalf("unexpected provider identity: %+v", info)
 	}
 
+	for _, cap := range []v1.Capability{v1.CatalogSearch, v1.TrackGet, v1.AccountAuth} {
+		if info.Capabilities[cap] != v1.Available {
+			t.Errorf("unauth capability %s = %q, want available", cap, info.Capabilities[cap])
+		}
+	}
+
 	wantRequiresAuth := []v1.Capability{
-		v1.CatalogSearch, v1.TrackGet,
 		v1.PlaylistRead, v1.PlaylistCreate, v1.PlaylistWrite, v1.PlaylistDelete,
 		v1.LikesRead, v1.LikesWrite,
 		v1.HistoryRecent, v1.HistoryTop,
@@ -73,9 +123,6 @@ func TestSpotifyCapabilitiesWithoutAndWithToken(t *testing.T) {
 		if info.Capabilities[cap] != v1.RequiresAuth {
 			t.Errorf("unauth capability %s = %q, want %q", cap, info.Capabilities[cap], v1.RequiresAuth)
 		}
-	}
-	if info.Capabilities[v1.AccountAuth] != v1.Available {
-		t.Errorf("unauth AccountAuth = %q, want available", info.Capabilities[v1.AccountAuth])
 	}
 
 	wantUnsupported := []v1.Capability{
@@ -91,7 +138,7 @@ func TestSpotifyCapabilitiesWithoutAndWithToken(t *testing.T) {
 		t.Fatalf("unexpected Search capabilities: %+v", info.Search)
 	}
 
-	authed := New(WithToken("tok"))
+	authed := New(WithCookie("sp_dc=valid-sp-dc"))
 	infoAuthed, err := provider.Inspect(ctx, authed)
 	if err != nil {
 		t.Fatalf("Inspect(authed) failed: %v", err)
@@ -111,48 +158,76 @@ func TestSpotifyCapabilitiesWithoutAndWithToken(t *testing.T) {
 func TestNewFromEnvSessionFallback(t *testing.T) {
 	sessPath := filepath.Join(t.TempDir(), "sessions.json")
 	t.Setenv(session.EnvPath, sessPath)
-	t.Setenv(EnvToken, "")
-	t.Setenv(EnvClientID, "env-client-id")
-	t.Setenv(EnvRedirectURI, "http://127.0.0.1:9999/cb")
+	t.Setenv(EnvCookie, "")
 
-	if err := session.Save(ProviderID, "saved-session-token"); err != nil {
+	if err := session.Save(ProviderID, "sp_dc=saved-sp-dc"); err != nil {
 		t.Fatalf("session.Save failed: %v", err)
 	}
 	p := NewFromEnv()
-	if p.token != "saved-session-token" {
-		t.Fatalf("expected fallback token from session store, got %q", p.token)
-	}
-	if p.clientID != "env-client-id" || p.redirectURI != "http://127.0.0.1:9999/cb" {
-		t.Fatalf("unexpected env config: clientID=%q redirectURI=%q", p.clientID, p.redirectURI)
+	if extractSPDC(p.cookie) != "saved-sp-dc" {
+		t.Fatalf("expected fallback sp_dc from session store, got %q", p.cookie)
 	}
 }
 
 func TestSpotifySearchTranslationAndSubYearUnsupported(t *testing.T) {
 	var capturedQ string
-	var capturedOffset string
+	var capturedOffset int
 	srv := newMockSpotifyServer(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/search" {
+		if r.URL.Path != "/pathfinder/v2/query" {
 			http.NotFound(w, r)
 			return
 		}
-		if r.URL.Query().Get("type") != "track" {
-			t.Errorf("expected type=track, got %q", r.URL.Query().Get("type"))
+		var reqBody struct {
+			OperationName string `json:"operationName"`
+			Variables     struct {
+				SearchTerm string `json:"searchTerm"`
+				Offset     int    `json:"offset"`
+			} `json:"variables"`
 		}
-		capturedQ = r.URL.Query().Get("q")
-		capturedOffset = r.URL.Query().Get("offset")
+		if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
+			t.Fatalf("decode search body: %v", err)
+		}
+		if reqBody.OperationName != webSearchOperation {
+			t.Errorf("expected operationName=%s, got %q", webSearchOperation, reqBody.OperationName)
+		}
+		capturedQ = reqBody.Variables.SearchTerm
+		capturedOffset = reqBody.Variables.Offset
 		writeJSON(t, w, map[string]any{
-			"tracks": map[string]any{
-				"items":  []any{sampleTrackJSON("trk1", "Anti-Hero")},
-				"total":  25,
-				"limit":  1,
-				"offset": 0,
-				"next":   "https://api.spotify.com/v1/search?offset=1",
+			"data": map[string]any{
+				"searchV2": map[string]any{
+					"tracksV2": map[string]any{
+						"totalCount": 25,
+						"items": []map[string]any{
+							{
+								"item": map[string]any{
+									"data": map[string]any{
+										"uri":  "spotify:track:trk1",
+										"name": "Anti-Hero",
+										"duration": map[string]any{
+											"totalMilliseconds": 215000,
+										},
+										"artists": map[string]any{
+											"items": []map[string]any{
+												{"uri": "spotify:artist:art1", "profile": map[string]any{"name": "Taylor Swift"}},
+											},
+										},
+										"albumOfTrack": map[string]any{
+											"uri":  "spotify:album:alb1",
+											"name": "Midnights",
+										},
+									},
+								},
+							},
+						},
+					},
+				},
 			},
 		})
 	})
 	defer srv.Close()
 
-	p := New(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()), WithToken("test-token"))
+	// Anonymous search must work without any cookie!
+	p := New(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
 	ctx := context.Background()
 
 	tr, err := v1.ParseTimeRange("2020..2022")
@@ -172,8 +247,8 @@ func TestSpotifySearchTranslationAndSubYearUnsupported(t *testing.T) {
 	if capturedQ != wantQ {
 		t.Errorf("search q = %q, want %q", capturedQ, wantQ)
 	}
-	if capturedOffset != "0" {
-		t.Errorf("offset = %q, want 0", capturedOffset)
+	if capturedOffset != 0 {
+		t.Errorf("offset = %d, want 0", capturedOffset)
 	}
 	if len(page.Items) != 1 || page.Items[0].ID != "spotify:track:trk1" {
 		t.Fatalf("unexpected search items: %+v", page.Items)
@@ -223,21 +298,26 @@ func TestSpotifySearchTranslationAndSubYearUnsupported(t *testing.T) {
 
 func TestSpotifyTrackGet(t *testing.T) {
 	srv := newMockSpotifyServer(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/tracks/trk1" {
+		switch r.URL.Path {
+		case "/tracks/trk1":
 			writeJSON(t, w, sampleTrackJSON("trk1", "Anti-Hero"))
-			return
+		case "/embed/track/trk1":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"state":{"data":{"entity":{"id":"trk1","name":"Anti-Hero","duration":215000,"artists":[{"name":"Taylor Swift","uri":"spotify:artist:art1"}],"releaseDate":{"isoString":"2022-10-21T00:00:00Z"}}}}}}}</script>`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			writeJSON(t, w, map[string]any{"error": map[string]any{"status": 404, "message": "Track not found"}})
 		}
-		w.WriteHeader(http.StatusNotFound)
-		writeJSON(t, w, map[string]any{"error": map[string]any{"status": 404, "message": "Track not found"}})
 	})
 	defer srv.Close()
 
-	p := New(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()), WithToken("test-token"))
 	ctx := context.Background()
 
-	details, err := p.Track(ctx, "spotify:track:trk1")
+	// Authenticated /tracks/{id}.
+	pAuthed := New(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()), WithCookie("sp_dc=valid-sp-dc"))
+	details, err := pAuthed.Track(ctx, "spotify:track:trk1")
 	if err != nil {
-		t.Fatalf("Track failed: %v", err)
+		t.Fatalf("Track(authed) failed: %v", err)
 	}
 	if details.ID != "spotify:track:trk1" || details.Title != "Anti-Hero" || details.ReleaseDate == nil || *details.ReleaseDate != "2022-10-21" {
 		t.Fatalf("unexpected TrackDetails: %+v", details)
@@ -246,7 +326,14 @@ func TestSpotifyTrackGet(t *testing.T) {
 		t.Fatalf("expected unsupported lookups, got categories=%s variants=%s", details.Categories.Status, details.Variants.Status)
 	}
 
-	_, err = p.Track(ctx, "netease:track:12345")
+	// Anonymous /embed/track/{id}.
+	pAnon := New(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+	anonDetails, err := pAnon.Track(ctx, "spotify:track:trk1")
+	if err != nil || anonDetails.ID != "spotify:track:trk1" || anonDetails.ReleaseDate == nil || *anonDetails.ReleaseDate != "2022-10-21" {
+		t.Fatalf("Track(anon) failed: %+v err=%v", anonDetails, err)
+	}
+
+	_, err = pAnon.Track(ctx, "netease:track:12345")
 	var apiErr *v1.Error
 	if !errors.As(err, &apiErr) || apiErr.Code != v1.InvalidIDCode {
 		t.Fatalf("expected INVALID_ID for wrong provider, got %v", err)
@@ -336,7 +423,7 @@ func TestSpotifyLibraryBatchWriteAndDelete(t *testing.T) {
 	})
 	defer srv.Close()
 
-	p := New(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()), WithToken("test-token"))
+	p := New(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()), WithCookie("sp_dc=valid-sp-dc"))
 	ctx := context.Background()
 
 	mine, err := p.Playlists(ctx, v1.ScopeMine, v1.PageRequest{Limit: 20})
@@ -453,7 +540,7 @@ func TestSpotifyHistoryRecentAndTop(t *testing.T) {
 	})
 	defer srv.Close()
 
-	p := New(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()), WithToken("test-token"))
+	p := New(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()), WithCookie("sp_dc=valid-sp-dc"))
 	ctx := context.Background()
 
 	recent, err := p.Recent(ctx, v1.HistoryWindow{}, v1.PageRequest{Limit: 10, Cursor: "1736590000000"})
@@ -477,7 +564,10 @@ func TestSpotifyHistoryRecentAndTop(t *testing.T) {
 	}
 }
 
-func TestSpotifyAuthStatusAndBegin(t *testing.T) {
+func TestSpotifyAuthStatusBeginAndPoll(t *testing.T) {
+	sessPath := filepath.Join(t.TempDir(), "sessions.json")
+	t.Setenv(session.EnvPath, sessPath)
+
 	srv := newMockSpotifyServer(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/me" {
 			writeJSON(t, w, map[string]any{"id": "user42", "display_name": "Aki"})
@@ -491,54 +581,37 @@ func TestSpotifyAuthStatusAndBegin(t *testing.T) {
 	// Unauthenticated status.
 	unauth := New(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
 	st, err := unauth.Status(ctx)
-	if err != nil || st.Status != v1.RequiresAuth {
+	if err != nil || st.Status != v1.RequiresAuth || st.Method != "web_cookie" {
 		t.Fatalf("unauth Status = %+v, %v", st, err)
 	}
 
-	// Expired token -> Status returns RequiresAuth (not error).
-	expired := New(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()), WithToken("bad-token"))
+	// Expired/invalid sp_dc -> Status returns RequiresAuth (not error).
+	expired := New(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()), WithCookie("sp_dc=bad-cookie"))
 	st, err = expired.Status(ctx)
 	if err != nil || st.Status != v1.RequiresAuth {
 		t.Fatalf("expired Status = %+v, %v", st, err)
 	}
 
-	// Valid token -> Available.
-	authed := New(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()), WithToken("test-token"))
-	st, err = authed.Status(ctx)
+	// Begin works with zero configuration and points to open.spotify.com.
+	start, err := unauth.Begin(ctx)
+	if err != nil || start.Method != "web_cookie" || !strings.HasSuffix(start.HandoffURL, "/") {
+		t.Fatalf("Begin failed: %+v err=%v", start, err)
+	}
+
+	// Poll validates sp_dc and persists session locally.
+	pollRes, err := unauth.Poll(ctx, "valid-sp-dc")
+	if err != nil || !pollRes.Authorized || pollRes.State != "authorized" {
+		t.Fatalf("Poll failed: %+v err=%v", pollRes, err)
+	}
+	saved, err := session.Load(ProviderID)
+	if err != nil || saved != "sp_dc=valid-sp-dc" {
+		t.Fatalf("expected saved sp_dc session, got %q err=%v", saved, err)
+	}
+
+	// Valid cookie -> Available.
+	st, err = unauth.Status(ctx)
 	if err != nil || st.Status != v1.Available || !strings.Contains(st.Description, "Aki") {
 		t.Fatalf("authed Status = %+v, %v", st, err)
-	}
-
-	// Begin without client ID -> NOT_CONFIGURED.
-	_, err = unauth.Begin(ctx)
-	var apiErr *v1.Error
-	if !errors.As(err, &apiErr) || apiErr.Code != v1.NotConfiguredCode {
-		t.Fatalf("Begin without clientID = %v, want NOT_CONFIGURED", err)
-	}
-
-	// Begin with client ID -> valid PKCE S256 URL.
-	configured := New(
-		WithAuthBaseURL("https://accounts.example.test"),
-		WithClientID("my-client-id"),
-		WithRedirectURI("http://127.0.0.1:8888/callback"),
-	)
-	start, err := configured.Begin(ctx)
-	if err != nil {
-		t.Fatalf("Begin failed: %v", err)
-	}
-	parsed, err := url.Parse(start.HandoffURL)
-	if err != nil {
-		t.Fatalf("parse handoff URL: %v", err)
-	}
-	if parsed.Host != "accounts.example.test" || parsed.Path != "/authorize" {
-		t.Fatalf("unexpected authorize URL: %s", start.HandoffURL)
-	}
-	q := parsed.Query()
-	if q.Get("client_id") != "my-client-id" || q.Get("response_type") != "code" || q.Get("code_challenge_method") != "S256" || q.Get("code_challenge") == "" {
-		t.Fatalf("missing PKCE query params in %s", start.HandoffURL)
-	}
-	if !strings.Contains(q.Get("scope"), "playlist-modify-private") || !strings.Contains(q.Get("scope"), "user-top-read") {
-		t.Fatalf("missing expected scopes: %q", q.Get("scope"))
 	}
 }
 
@@ -558,18 +631,18 @@ func TestSpotifyHTTPErrorMapping(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			srv := newMockSpotifyServer(t, func(w http.ResponseWriter, _ *http.Request) {
 				for k, v := range tc.headers {
 					w.Header().Set(k, v)
 				}
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(tc.status)
 				writeJSON(t, w, map[string]any{"error": map[string]any{"status": tc.status, "message": tc.name}})
-			}))
+			})
 			defer srv.Close()
 
-			p := New(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()), WithToken("test-token"))
-			_, err := p.Track(context.Background(), "spotify:track:trk1")
+			p := New(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()), WithCookie("sp_dc=valid-sp-dc"))
+			_, err := p.Playlists(context.Background(), v1.ScopeAll, v1.PageRequest{Limit: 10})
 			var apiErr *v1.Error
 			if !errors.As(err, &apiErr) || apiErr.Code != tc.wantCode {
 				t.Fatalf("HTTP %d -> err=%v, want code %s", tc.status, err, tc.wantCode)

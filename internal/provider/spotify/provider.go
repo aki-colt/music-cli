@@ -16,13 +16,12 @@ const (
 	ProviderID      = "spotify"
 	DisplayNameText = "Spotify"
 
-	EnvToken       = "MUSIC_CLI_SPOTIFY_TOKEN"
-	EnvClientID    = "MUSIC_CLI_SPOTIFY_CLIENT_ID"
-	EnvRedirectURI = "MUSIC_CLI_SPOTIFY_REDIRECT_URI"
+	EnvCookie = "MUSIC_CLI_SPOTIFY_COOKIE"
 
-	defaultBaseURL     = "https://api.spotify.com/v1"
-	defaultAuthBaseURL = "https://accounts.spotify.com"
-	defaultRedirectURI = "http://127.0.0.1:8888/callback"
+	defaultAPIBaseURL         = "https://api.spotify.com/v1"
+	defaultOpenBaseURL        = "https://open.spotify.com"
+	defaultClientTokenBaseURL = "https://clienttoken.spotify.com"
+	defaultPartnerBaseURL     = "https://api-partner.spotify.com"
 )
 
 // Compile-time checks verifying the honest Spotify capability matrix.
@@ -39,25 +38,20 @@ var (
 	_ provider.PlaylistDeleter    = (*Provider)(nil)
 	_ provider.History            = (*Provider)(nil)
 	_ provider.Auth               = (*Provider)(nil)
+	_ provider.AuthPoller         = (*Provider)(nil)
 )
 
 // Option configures a Spotify Provider instance.
 type Option func(*Provider)
 
-// WithBaseURL overrides the Spotify Web API base URL (useful in tests).
+// WithBaseURL overrides all upstream Spotify base URLs (useful in tests).
 func WithBaseURL(baseURL string) Option {
 	return func(p *Provider) {
 		if clean := strings.TrimRight(strings.TrimSpace(baseURL), "/"); clean != "" {
 			p.baseURL = clean
-		}
-	}
-}
-
-// WithAuthBaseURL overrides the Spotify Accounts base URL (useful in tests).
-func WithAuthBaseURL(authBaseURL string) Option {
-	return func(p *Provider) {
-		if clean := strings.TrimRight(strings.TrimSpace(authBaseURL), "/"); clean != "" {
-			p.authBaseURL = clean
+			p.openBaseURL = clean
+			p.clientTokenBaseURL = clean
+			p.partnerBaseURL = clean
 		}
 	}
 }
@@ -71,37 +65,25 @@ func WithHTTPClient(c *http.Client) Option {
 	}
 }
 
-// WithToken configures the OAuth 2.0 Bearer access token.
-func WithToken(token string) Option {
+// WithCookie configures the Spotify Web Player cookie (sp_dc=... or bare sp_dc value).
+func WithCookie(cookie string) Option {
 	return func(p *Provider) {
-		p.token = strings.TrimSpace(token)
+		p.cookie = strings.TrimSpace(cookie)
 	}
 }
 
-// WithClientID configures the Spotify application Client ID for OAuth 2.0 handoff.
-func WithClientID(clientID string) Option {
-	return func(p *Provider) {
-		p.clientID = strings.TrimSpace(clientID)
-	}
-}
-
-// WithRedirectURI configures the OAuth 2.0 redirect URI.
-func WithRedirectURI(redirectURI string) Option {
-	return func(p *Provider) {
-		if clean := strings.TrimSpace(redirectURI); clean != "" {
-			p.redirectURI = clean
-		}
-	}
-}
-
-// Provider implements music-cli/provider interfaces for the Spotify Web API.
+// Provider implements music-cli/provider interfaces via Spotify's Web Player channel.
+// No Spotify Developer App or OAuth client registration is required.
 type Provider struct {
-	baseURL     string
-	authBaseURL string
-	httpClient  *http.Client
-	token       string
-	clientID    string
-	redirectURI string
+	baseURL            string
+	openBaseURL        string
+	clientTokenBaseURL string
+	partnerBaseURL     string
+	httpClient         *http.Client
+	cookie             string
+
+	authMu  sync.Mutex
+	webAuth *webPlayerAuth
 
 	userMu  sync.Mutex
 	userID  string
@@ -111,10 +93,11 @@ type Provider struct {
 // New creates a Spotify Provider with functional options.
 func New(opts ...Option) *Provider {
 	p := &Provider{
-		baseURL:     defaultBaseURL,
-		authBaseURL: defaultAuthBaseURL,
-		httpClient:  defaultHTTPClient(),
-		redirectURI: defaultRedirectURI,
+		baseURL:            defaultAPIBaseURL,
+		openBaseURL:        defaultOpenBaseURL,
+		clientTokenBaseURL: defaultClientTokenBaseURL,
+		partnerBaseURL:     defaultPartnerBaseURL,
+		httpClient:         defaultHTTPClient(),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -125,41 +108,32 @@ func New(opts ...Option) *Provider {
 }
 
 // NewFromEnv creates a Spotify Provider configured from environment variables
-// with fallback to the local persisted session store.
+// or the local persisted session store.
 func NewFromEnv() *Provider {
-	token := strings.TrimSpace(os.Getenv(EnvToken))
-	if token == "" {
+	cookie := strings.TrimSpace(os.Getenv(EnvCookie))
+	if cookie == "" {
 		if saved, err := session.Load(ProviderID); err == nil && saved != "" {
-			token = saved
+			cookie = saved
 		}
 	}
-	opts := []Option{
-		WithToken(token),
-		WithClientID(os.Getenv(EnvClientID)),
-	}
-	if redirectURI := strings.TrimSpace(os.Getenv(EnvRedirectURI)); redirectURI != "" {
-		opts = append(opts, WithRedirectURI(redirectURI))
-	}
-	return New(opts...)
+	return New(WithCookie(cookie))
 }
 
 func (p *Provider) ID() string          { return ProviderID }
 func (p *Provider) DisplayName() string { return DisplayNameText }
 
-func (p *Provider) hasToken() bool {
-	return strings.TrimSpace(p.token) != ""
+func (p *Provider) hasSession() bool {
+	return extractSPDC(p.cookie) != ""
 }
 
-// CapabilityStatus reports dynamic auth requirements. All Spotify Web API
-// endpoints require an OAuth 2.0 Bearer token, so they report requires_auth
-// whenever no token is configured.
+// CapabilityStatus reports dynamic auth requirements.
+// Catalog search and track details work anonymously via the Web Player channel;
+// account-scoped library and history operations require an sp_dc cookie.
 func (p *Provider) CapabilityStatus(context.Context) (map[v1.Capability]v1.Status, error) {
-	if p.hasToken() {
+	if p.hasSession() {
 		return nil, nil
 	}
 	return map[v1.Capability]v1.Status{
-		v1.CatalogSearch:  v1.RequiresAuth,
-		v1.TrackGet:       v1.RequiresAuth,
 		v1.PlaylistRead:   v1.RequiresAuth,
 		v1.PlaylistCreate: v1.RequiresAuth,
 		v1.PlaylistWrite:  v1.RequiresAuth,

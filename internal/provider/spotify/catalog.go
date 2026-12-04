@@ -1,8 +1,12 @@
 package spotify
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -74,6 +78,101 @@ func (t spTrack) toTrack() v1.Track {
 	}
 }
 
+type pathfinderSearchResponse struct {
+	Data struct {
+		SearchV2 struct {
+			TracksV2 pathfinderTrackConn `json:"tracksV2"`
+			Tracks   pathfinderTrackConn `json:"tracks"`
+		} `json:"searchV2"`
+	} `json:"data"`
+	Errors []struct {
+		Message string `json:"message"`
+	} `json:"errors"`
+}
+
+type pathfinderTrackConn struct {
+	TotalCount int `json:"totalCount"`
+	Items      []struct {
+		Item   *struct{ Data pathfinderTrack `json:"data"` } `json:"item"`
+		ItemV2 *struct{ Data pathfinderTrack `json:"data"` } `json:"itemV2"`
+		Data   *pathfinderTrack                              `json:"data"`
+	} `json:"items"`
+}
+
+type pathfinderTrack struct {
+	URI      string `json:"uri"`
+	Name     string `json:"name"`
+	Duration struct {
+		TotalMilliseconds int64 `json:"totalMilliseconds"`
+	} `json:"duration"`
+	Artists struct {
+		Items []struct {
+			URI     string `json:"uri"`
+			Profile struct {
+				Name string `json:"name"`
+			} `json:"profile"`
+		} `json:"items"`
+	} `json:"artists"`
+	AlbumOfTrack struct {
+		URI  string `json:"uri"`
+		Name string `json:"name"`
+	} `json:"albumOfTrack"`
+}
+
+func (t pathfinderTrack) toTrack() (v1.Track, bool) {
+	nativeID := uriLastSegment(t.URI)
+	if nativeID == "" || strings.TrimSpace(t.Name) == "" {
+		return v1.Track{}, false
+	}
+	artists := make([]v1.NameRef, 0, len(t.Artists.Items))
+	for _, a := range t.Artists.Items {
+		name := strings.TrimSpace(a.Profile.Name)
+		if name == "" {
+			continue
+		}
+		var aid *v1.ID
+		if raw := uriLastSegment(a.URI); raw != "" {
+			id := v1.ID(fmt.Sprintf("%s:artist:%s", ProviderID, raw))
+			aid = &id
+		}
+		artists = append(artists, v1.NameRef{ID: aid, Name: name})
+	}
+	var album *v1.NameRef
+	if strings.TrimSpace(t.AlbumOfTrack.Name) != "" {
+		var alID *v1.ID
+		if raw := uriLastSegment(t.AlbumOfTrack.URI); raw != "" {
+			id := v1.ID(fmt.Sprintf("%s:album:%s", ProviderID, raw))
+			alID = &id
+		}
+		album = &v1.NameRef{ID: alID, Name: strings.TrimSpace(t.AlbumOfTrack.Name)}
+	}
+	var dur *int64
+	if t.Duration.TotalMilliseconds > 0 {
+		ms := t.Duration.TotalMilliseconds
+		dur = &ms
+	}
+	return v1.Track{
+		ID:         v1.ID(fmt.Sprintf("%s:track:%s", ProviderID, nativeID)),
+		Title:      strings.TrimSpace(t.Name),
+		Artists:    artists,
+		Album:      album,
+		DurationMS: dur,
+	}, true
+}
+
+func uriLastSegment(uri string) string {
+	uri = strings.TrimSpace(uri)
+	if uri == "" {
+		return ""
+	}
+	if idx := strings.LastIndex(uri, ":"); idx >= 0 && idx+1 < len(uri) {
+		return uri[idx+1:]
+	}
+	return uri
+}
+
+// Search queries Spotify's Web Player Pathfinder GraphQL endpoint,
+// working both anonymously and with an authenticated sp_dc cookie.
 func (p *Provider) Search(ctx context.Context, query v1.TrackSearchQuery, page v1.PageRequest) (v1.Page[v1.Track], error) {
 	offset, err := parseOffsetCursor(page.Cursor)
 	if err != nil {
@@ -85,61 +184,244 @@ func (p *Provider) Search(ctx context.Context, query v1.TrackSearchQuery, page v
 	}
 	limit := clampLimit(page.Limit, 20, 50)
 
-	params := url.Values{}
-	params.Set("q", q)
-	params.Set("type", "track")
-	params.Set("limit", strconv.Itoa(limit))
-	params.Set("offset", strconv.Itoa(offset))
-
-	var resp struct {
-		Tracks struct {
-			Items  []spTrack `json:"items"`
-			Total  int       `json:"total"`
-			Limit  int       `json:"limit"`
-			Offset int       `json:"offset"`
-			Next   string    `json:"next"`
-		} `json:"tracks"`
+	payload, err := json.Marshal(map[string]any{
+		"operationName": webSearchOperation,
+		"variables": map[string]any{
+			"searchTerm":                    q,
+			"offset":                        offset,
+			"limit":                         limit,
+			"numberOfTopResults":            5,
+			"includeAudiobooks":             false,
+			"includeArtistHasConcertsField": false,
+			"includePreReleases":            true,
+			"includeAuthors":                false,
+		},
+		"extensions": map[string]any{
+			"persistedQuery": map[string]any{
+				"version":    1,
+				"sha256Hash": webSearchPersistedID,
+			},
+		},
+	})
+	if err != nil {
+		return v1.Page[v1.Track]{}, &v1.Error{Code: v1.InternalCode, Message: err.Error(), Details: map[string]any{"provider": ProviderID}}
 	}
-	if err := p.doJSON(ctx, http.MethodGet, "/search", params, nil, &resp); err != nil {
-		return v1.Page[v1.Track]{}, err
-	}
 
-	items := make([]v1.Track, 0, len(resp.Tracks.Items))
-	for _, item := range resp.Tracks.Items {
-		if item.ID == "" {
+	endpoint := strings.TrimRight(p.partnerBaseURL, "/") + "/pathfinder/v2/query"
+	var result pathfinderSearchResponse
+	for attempt := 0; attempt < 2; attempt++ {
+		auth, err := p.ensureWebPlayerAuth(ctx, false)
+		if err != nil {
+			return v1.Page[v1.Track]{}, err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+		if err != nil {
+			return v1.Page[v1.Track]{}, &v1.Error{Code: v1.InternalCode, Message: err.Error(), Details: map[string]any{"provider": ProviderID}}
+		}
+		p.setWebPlayerAuthHeaders(req, auth)
+		req.Header.Set("Content-Type", "application/json;charset=UTF-8")
+
+		resp, err := p.httpClient.Do(req)
+		if err != nil {
+			return v1.Page[v1.Track]{}, &v1.Error{Code: v1.UpstreamCode, Message: fmt.Sprintf("spotify search failed: %v", err), Details: map[string]any{"provider": ProviderID}}
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		_ = resp.Body.Close()
+		if readErr != nil {
+			return v1.Page[v1.Track]{}, &v1.Error{Code: v1.UpstreamCode, Message: "failed to read spotify search response", Details: map[string]any{"provider": ProviderID}}
+		}
+		if (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) && attempt == 0 {
+			p.invalidateWebPlayerAuth()
 			continue
 		}
-		items = append(items, item.toTrack())
+		if resp.StatusCode >= 400 {
+			return v1.Page[v1.Track]{}, mapHTTPError(resp, body, "/pathfinder/v2/query")
+		}
+		if err := json.Unmarshal(body, &result); err != nil {
+			return v1.Page[v1.Track]{}, &v1.Error{Code: v1.UpstreamCode, Message: "could not decode spotify search response", Details: map[string]any{"provider": ProviderID}}
+		}
+		break
+	}
+
+	conn := result.Data.SearchV2.TracksV2
+	if len(conn.Items) == 0 {
+		conn = result.Data.SearchV2.Tracks
+	}
+	if len(conn.Items) == 0 && len(result.Errors) > 0 && result.Errors[0].Message != "" {
+		return v1.Page[v1.Track]{}, &v1.Error{Code: v1.UpstreamCode, Message: result.Errors[0].Message, Details: map[string]any{"provider": ProviderID}}
+	}
+
+	items := make([]v1.Track, 0, len(conn.Items))
+	for _, entry := range conn.Items {
+		var raw *pathfinderTrack
+		switch {
+		case entry.Item != nil:
+			raw = &entry.Item.Data
+		case entry.ItemV2 != nil:
+			raw = &entry.ItemV2.Data
+		default:
+			raw = entry.Data
+		}
+		if raw == nil {
+			continue
+		}
+		if tr, ok := raw.toTrack(); ok {
+			items = append(items, tr)
+			if len(items) >= limit {
+				break
+			}
+		}
 	}
 
 	var next *string
-	if len(resp.Tracks.Items) > 0 && (resp.Tracks.Next != "" || offset+len(resp.Tracks.Items) < resp.Tracks.Total) {
-		token := strconv.Itoa(offset + len(resp.Tracks.Items))
+	if len(items) > 0 && (conn.TotalCount == 0 && len(items) == limit || offset+len(items) < conn.TotalCount) {
+		token := strconv.Itoa(offset + len(items))
 		next = &token
 	}
 	return v1.NewPage(items, next), nil
 }
 
+// Track retrieves track metadata. Authenticated sessions query /v1/tracks/{id};
+// anonymous calls (or rate-limited Web API calls) fall back to Spotify's public embed page.
 func (p *Provider) Track(ctx context.Context, id v1.ID) (v1.TrackDetails, error) {
 	native, err := parseSpotifyID(id, v1.TrackKind)
 	if err != nil {
 		return v1.TrackDetails{}, err
 	}
 
-	var track spTrack
-	if err := p.doJSON(ctx, http.MethodGet, "/tracks/"+url.PathEscape(native), nil, nil, &track); err != nil {
-		return v1.TrackDetails{}, err
-	}
-	if track.ID == "" {
-		return v1.TrackDetails{}, &v1.Error{
-			Code:    v1.NotFoundCode,
-			Message: "track not found",
-			Details: map[string]any{"track_id": id},
+	if p.hasSession() {
+		var track spTrack
+		err := p.doJSON(ctx, http.MethodGet, "/tracks/"+url.PathEscape(native), nil, nil, &track)
+		if err == nil {
+			if track.ID == "" {
+				return v1.TrackDetails{}, &v1.Error{
+					Code:    v1.NotFoundCode,
+					Message: "track not found",
+					Details: map[string]any{"track_id": id},
+				}
+			}
+			return v1.TrackDetails{
+				Track:      track.toTrack(),
+				Categories: v1.NewLookup[v1.Category](v1.Unsupported),
+				Variants:   v1.NewLookup[v1.Track](v1.Unsupported),
+			}, nil
+		}
+		var apiErr *v1.Error
+		if !errors.As(err, &apiErr) || apiErr.Code != v1.RateLimitedCode {
+			return v1.TrackDetails{}, err
 		}
 	}
 
+	return p.fetchEmbedTrack(ctx, id, native)
+}
+
+func (p *Provider) fetchEmbedTrack(ctx context.Context, id v1.ID, native string) (v1.TrackDetails, error) {
+	endpoint := strings.TrimRight(p.openBaseURL, "/") + "/embed/track/" + url.PathEscape(native)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return v1.TrackDetails{}, &v1.Error{Code: v1.InternalCode, Message: err.Error(), Details: map[string]any{"provider": ProviderID}}
+	}
+	req.Header.Set("User-Agent", webPlayerUserAgent)
+	req.Header.Set("Accept", "text/html,application/xhtml+xml")
+
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		return v1.TrackDetails{}, &v1.Error{Code: v1.UpstreamCode, Message: fmt.Sprintf("spotify embed fetch failed: %v", err), Details: map[string]any{"provider": ProviderID}}
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return v1.TrackDetails{}, &v1.Error{Code: v1.UpstreamCode, Message: "failed to read spotify embed page", Details: map[string]any{"provider": ProviderID}}
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		return v1.TrackDetails{}, &v1.Error{Code: v1.NotFoundCode, Message: "track not found", Details: map[string]any{"track_id": id}}
+	}
+	if resp.StatusCode >= 400 {
+		return v1.TrackDetails{}, mapHTTPError(resp, body, "/embed/track/"+native)
+	}
+
+	const marker = `<script id="__NEXT_DATA__" type="application/json">`
+	doc := string(body)
+	start := strings.Index(doc, marker)
+	if start < 0 {
+		return v1.TrackDetails{}, &v1.Error{Code: v1.NotFoundCode, Message: "track not found", Details: map[string]any{"track_id": id}}
+	}
+	start += len(marker)
+	end := strings.Index(doc[start:], "</script>")
+	if end < 0 {
+		return v1.TrackDetails{}, &v1.Error{Code: v1.UpstreamCode, Message: "malformed spotify embed data", Details: map[string]any{"provider": ProviderID}}
+	}
+
+	var parsed struct {
+		Props struct {
+			PageProps struct {
+				State struct {
+					Data struct {
+						Entity struct {
+							ID       string `json:"id"`
+							Name     string `json:"name"`
+							Duration int64  `json:"duration"`
+							Artists  []struct {
+								Name string `json:"name"`
+								URI  string `json:"uri"`
+							} `json:"artists"`
+							ReleaseDate *struct {
+								ISOString string `json:"isoString"`
+							} `json:"releaseDate"`
+						} `json:"entity"`
+					} `json:"data"`
+				} `json:"state"`
+			} `json:"pageProps"`
+		} `json:"props"`
+	}
+	if err := json.Unmarshal([]byte(doc[start:start+end]), &parsed); err != nil {
+		return v1.TrackDetails{}, &v1.Error{Code: v1.UpstreamCode, Message: "could not decode spotify embed data", Details: map[string]any{"provider": ProviderID}}
+	}
+
+	ent := parsed.Props.PageProps.State.Data.Entity
+	if strings.TrimSpace(ent.ID) == "" && strings.TrimSpace(ent.Name) == "" {
+		return v1.TrackDetails{}, &v1.Error{Code: v1.NotFoundCode, Message: "track not found", Details: map[string]any{"track_id": id}}
+	}
+	trackID := strings.TrimSpace(ent.ID)
+	if trackID == "" {
+		trackID = native
+	}
+	artists := make([]v1.NameRef, 0, len(ent.Artists))
+	for _, a := range ent.Artists {
+		if strings.TrimSpace(a.Name) == "" {
+			continue
+		}
+		var aid *v1.ID
+		if raw := uriLastSegment(a.URI); raw != "" {
+			ref := v1.ID(fmt.Sprintf("%s:artist:%s", ProviderID, raw))
+			aid = &ref
+		}
+		artists = append(artists, v1.NameRef{ID: aid, Name: strings.TrimSpace(a.Name)})
+	}
+	var dur *int64
+	if ent.Duration > 0 {
+		ms := ent.Duration
+		dur = &ms
+	}
+	var rel *string
+	if ent.ReleaseDate != nil {
+		iso := strings.TrimSpace(ent.ReleaseDate.ISOString)
+		if len(iso) >= 10 {
+			d := iso[:10]
+			rel = &d
+		} else if iso != "" {
+			rel = &iso
+		}
+	}
 	return v1.TrackDetails{
-		Track:      track.toTrack(),
+		Track: v1.Track{
+			ID:          v1.ID(fmt.Sprintf("%s:track:%s", ProviderID, trackID)),
+			Title:       strings.TrimSpace(ent.Name),
+			Artists:     artists,
+			DurationMS:  dur,
+			ReleaseDate: rel,
+		},
 		Categories: v1.NewLookup[v1.Category](v1.Unsupported),
 		Variants:   v1.NewLookup[v1.Track](v1.Unsupported),
 	}, nil
@@ -161,68 +443,71 @@ func buildSearchQuery(query v1.TrackSearchQuery) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		parts = append(parts, yearExpr)
+		if yearExpr != "" {
+			parts = append(parts, yearExpr)
+		}
 	}
 	if len(parts) == 0 {
 		return "", &v1.Error{
 			Code:    v1.InvalidArgumentCode,
-			Message: "search query must not be empty",
+			Message: "search query is required",
 			Details: map[string]any{"provider": ProviderID},
 		}
 	}
 	return strings.Join(parts, " "), nil
 }
 
-func formatFieldFilter(field, value string) string {
-	clean := strings.ReplaceAll(value, `"`, "")
-	if strings.ContainsAny(clean, " \t") {
-		return fmt.Sprintf(`%s:"%s"`, field, clean)
+func formatFieldFilter(field, val string) string {
+	if strings.ContainsAny(val, " \t") {
+		return fmt.Sprintf(`%s:"%s"`, field, strings.ReplaceAll(val, `"`, `\"`))
 	}
-	return fmt.Sprintf("%s:%s", field, clean)
+	return fmt.Sprintf("%s:%s", field, val)
 }
 
 func buildYearFilter(tr v1.TimeRange) (string, error) {
-	from := strings.TrimSpace(tr.From)
-	to := strings.TrimSpace(tr.To)
-	if from == "" && to == "" {
-		return "", &v1.Error{
-			Code:    v1.InvalidArgumentCode,
-			Message: "time range must specify at least one bound",
-			Details: map[string]any{"provider": ProviderID},
-		}
+	fromYear, err := parseYearOnly(tr.From)
+	if err != nil {
+		return "", err
 	}
-	if from != "" && !isYearOnly(from) {
-		return "", &v1.Error{
-			Code:    v1.UnsupportedCode,
-			Message: "spotify search time filter only supports year precision (YYYY or YYYY..YYYY)",
-			Details: map[string]any{"provider": ProviderID, "filter": "time", "from": from},
-		}
+	toYear, err := parseYearOnly(tr.To)
+	if err != nil {
+		return "", err
 	}
-	if to != "" && !isYearOnly(to) {
-		return "", &v1.Error{
-			Code:    v1.UnsupportedCode,
-			Message: "spotify search time filter only supports year precision (YYYY or YYYY..YYYY)",
-			Details: map[string]any{"provider": ProviderID, "filter": "time", "to": to},
-		}
-	}
-
 	switch {
-	case from != "" && to != "":
-		if from == to {
-			return "year:" + from, nil
+	case fromYear != "" && toYear != "":
+		if fromYear == toYear {
+			return "year:" + fromYear, nil
 		}
-		return fmt.Sprintf("year:%s-%s", from, to), nil
-	case from != "":
-		return fmt.Sprintf("year:%s-9999", from), nil
+		return fmt.Sprintf("year:%s-%s", fromYear, toYear), nil
+	case fromYear != "":
+		return fmt.Sprintf("year:%s-9999", fromYear), nil
+	case toYear != "":
+		return fmt.Sprintf("year:0000-%s", toYear), nil
 	default:
-		return fmt.Sprintf("year:0000-%s", to), nil
+		return "", nil
 	}
 }
 
-func isYearOnly(v string) bool {
-	if len(v) != 4 {
-		return false
+func parseYearOnly(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", nil
 	}
-	_, err := strconv.Atoi(v)
-	return err == nil
+	if len(s) != 4 {
+		return "", &v1.Error{
+			Code:    v1.UnsupportedCode,
+			Message: fmt.Sprintf("spotify --time only supports YYYY year filters, got %q", s),
+			Details: map[string]any{"provider": ProviderID, "parameter": "time", "value": s},
+		}
+	}
+	for _, ch := range s {
+		if ch < '0' || ch > '9' {
+			return "", &v1.Error{
+				Code:    v1.UnsupportedCode,
+				Message: fmt.Sprintf("spotify --time only supports YYYY year filters, got %q", s),
+				Details: map[string]any{"provider": ProviderID, "parameter": "time", "value": s},
+			}
+		}
+	}
+	return s, nil
 }

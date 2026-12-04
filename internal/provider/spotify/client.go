@@ -23,10 +23,10 @@ type spErrorEnvelope struct {
 }
 
 func (p *Provider) requireToken() error {
-	if !p.hasToken() {
+	if !p.hasSession() {
 		return &v1.Error{
 			Code:    v1.AuthRequiredCode,
-			Message: "spotify access token required",
+			Message: "spotify sp_dc cookie required; set MUSIC_CLI_SPOTIFY_COOKIE or run platform auth begin",
 			Details: map[string]any{"provider": ProviderID},
 		}
 	}
@@ -34,18 +34,15 @@ func (p *Provider) requireToken() error {
 }
 
 func (p *Provider) doJSON(ctx context.Context, method, path string, query url.Values, payload any, out any) error {
-	if err := p.requireToken(); err != nil {
-		return err
-	}
-
 	endpoint := strings.TrimRight(p.baseURL, "/") + path
 	if len(query) > 0 {
 		endpoint += "?" + query.Encode()
 	}
 
-	var bodyReader io.Reader
+	var encoded []byte
 	if payload != nil {
-		encoded, err := json.Marshal(payload)
+		var err error
+		encoded, err = json.Marshal(payload)
 		if err != nil {
 			return &v1.Error{
 				Code:    v1.InternalCode,
@@ -53,56 +50,69 @@ func (p *Provider) doJSON(ctx context.Context, method, path string, query url.Va
 				Details: map[string]any{"provider": ProviderID, "path": path},
 			}
 		}
-		bodyReader = bytes.NewReader(encoded)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, method, endpoint, bodyReader)
-	if err != nil {
-		return &v1.Error{
-			Code:    v1.InternalCode,
-			Message: err.Error(),
-			Details: map[string]any{"provider": ProviderID, "path": path},
+	for attempt := 0; attempt < 2; attempt++ {
+		auth, err := p.ensureWebPlayerAuth(ctx, true)
+		if err != nil {
+			return err
 		}
-	}
-	req.Header.Set("Authorization", "Bearer "+p.token)
-	req.Header.Set("Accept", "application/json")
-	if payload != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
 
-	resp, err := p.httpClient.Do(req)
-	if err != nil {
-		return &v1.Error{
-			Code:    v1.UpstreamCode,
-			Message: fmt.Sprintf("spotify request failed: %v", err),
-			Details: map[string]any{"provider": ProviderID, "path": path},
+		var bodyReader io.Reader
+		if encoded != nil {
+			bodyReader = bytes.NewReader(encoded)
 		}
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if err != nil {
-		return &v1.Error{
-			Code:    v1.UpstreamCode,
-			Message: "failed to read spotify response",
-			Details: map[string]any{"provider": ProviderID, "path": path},
-		}
-	}
-
-	if resp.StatusCode >= 400 {
-		return mapHTTPError(resp, body, path)
-	}
-
-	if out != nil && resp.StatusCode != http.StatusNoContent && len(bytes.TrimSpace(body)) > 0 {
-		if err := json.Unmarshal(body, out); err != nil {
+		req, err := http.NewRequestWithContext(ctx, method, endpoint, bodyReader)
+		if err != nil {
 			return &v1.Error{
-				Code:    v1.UpstreamCode,
-				Message: "could not decode spotify payload",
+				Code:    v1.InternalCode,
+				Message: err.Error(),
 				Details: map[string]any{"provider": ProviderID, "path": path},
 			}
 		}
+		p.setWebPlayerAuthHeaders(req, auth)
+		if encoded != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+
+		resp, err := p.httpClient.Do(req)
+		if err != nil {
+			return &v1.Error{
+				Code:    v1.UpstreamCode,
+				Message: fmt.Sprintf("spotify request failed: %v", err),
+				Details: map[string]any{"provider": ProviderID, "path": path},
+			}
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		_ = resp.Body.Close()
+		if readErr != nil {
+			return &v1.Error{
+				Code:    v1.UpstreamCode,
+				Message: "failed to read spotify response",
+				Details: map[string]any{"provider": ProviderID, "path": path},
+			}
+		}
+
+		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 {
+			p.invalidateWebPlayerAuth()
+			continue
+		}
+		if resp.StatusCode >= 400 {
+			return mapHTTPError(resp, body, path)
+		}
+
+		if out != nil && resp.StatusCode != http.StatusNoContent && len(bytes.TrimSpace(body)) > 0 {
+			if err := json.Unmarshal(body, out); err != nil {
+				return &v1.Error{
+					Code:    v1.UpstreamCode,
+					Message: "could not decode spotify payload",
+					Details: map[string]any{"provider": ProviderID, "path": path},
+				}
+			}
+		}
+		return nil
 	}
-	return nil
+	return &v1.Error{Code: v1.AuthRequiredCode, Message: "spotify session unauthorized", Details: map[string]any{"provider": ProviderID, "path": path}}
 }
 
 func mapHTTPError(resp *http.Response, body []byte, path string) error {
@@ -159,25 +169,21 @@ func parseOffsetCursor(cursor string) (int, error) {
 	}
 	n, err := strconv.Atoi(cursor)
 	if err != nil || n < 0 {
-		return 0, &v1.Error{
-			Code:    v1.InvalidCursorCode,
-			Message: "invalid pagination cursor",
-			Details: map[string]any{"cursor": cursor},
-		}
+		return 0, &v1.Error{Code: v1.InvalidCursorCode, Message: "invalid pagination cursor", Details: map[string]any{"cursor": cursor}}
 	}
 	return n, nil
 }
 
-func clampLimit(limit, defaultLimit, maxLimit int) int {
+func clampLimit(limit, def, max int) int {
 	if limit <= 0 {
-		return defaultLimit
+		return def
 	}
-	if limit > maxLimit {
-		return maxLimit
+	if limit > max {
+		return max
 	}
 	return limit
 }
 
 func defaultHTTPClient() *http.Client {
-	return &http.Client{Timeout: 15 * time.Second}
+	return &http.Client{Timeout: 20 * time.Second}
 }

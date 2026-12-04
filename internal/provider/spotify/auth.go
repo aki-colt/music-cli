@@ -2,19 +2,14 @@ package spotify
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 
 	v1 "github.com/aki-colt/music-cli/api/v1"
+	"github.com/aki-colt/music-cli/internal/session"
 )
-
-const oauthScopes = "user-read-private user-library-read user-library-modify playlist-read-private playlist-read-collaborative playlist-modify-public playlist-modify-private user-read-recently-played user-top-read"
 
 type spUserProfile struct {
 	ID          string `json:"id"`
@@ -22,12 +17,12 @@ type spUserProfile struct {
 }
 
 func (p *Provider) Status(ctx context.Context) (v1.AuthState, error) {
-	if !p.hasToken() {
+	if !p.hasSession() {
 		return v1.AuthState{
 			Provider:    ProviderID,
 			Status:      v1.RequiresAuth,
-			Method:      "oauth2_bearer",
-			Description: "set MUSIC_CLI_SPOTIFY_TOKEN or run platform auth begin for OAuth 2.0 handoff",
+			Method:      "web_cookie",
+			Description: "sign in at https://open.spotify.com/ and pass your sp_dc cookie to platform auth poll <sp_dc> or set MUSIC_CLI_SPOTIFY_COOKIE",
 		}, nil
 	}
 
@@ -38,8 +33,8 @@ func (p *Provider) Status(ctx context.Context) (v1.AuthState, error) {
 			return v1.AuthState{
 				Provider:    ProviderID,
 				Status:      v1.RequiresAuth,
-				Method:      "oauth2_bearer",
-				Description: "spotify access token expired or invalid",
+				Method:      "web_cookie",
+				Description: "spotify sp_dc cookie expired or invalid",
 			}, nil
 		}
 		return v1.AuthState{}, err
@@ -48,7 +43,7 @@ func (p *Provider) Status(ctx context.Context) (v1.AuthState, error) {
 		return v1.AuthState{
 			Provider:    ProviderID,
 			Status:      v1.RequiresAuth,
-			Method:      "oauth2_bearer",
+			Method:      "web_cookie",
 			Description: "spotify user profile unavailable",
 		}, nil
 	}
@@ -61,47 +56,66 @@ func (p *Provider) Status(ctx context.Context) (v1.AuthState, error) {
 	return v1.AuthState{
 		Provider:    ProviderID,
 		Status:      v1.Available,
-		Method:      "oauth2_bearer",
+		Method:      "web_cookie",
 		Description: fmt.Sprintf("signed in as %s (%s)", label, profile.ID),
 	}, nil
 }
 
-// Begin generates an OAuth 2.0 Authorization Code with PKCE (S256) URL for user handoff.
+// Begin returns the Spotify Web Player login URL for browser handoff.
+// No Spotify Developer App or Client ID is required.
 func (p *Provider) Begin(context.Context) (v1.AuthorizationStart, error) {
-	if strings.TrimSpace(p.clientID) == "" {
-		return v1.AuthorizationStart{}, &v1.Error{
-			Code:    v1.NotConfiguredCode,
-			Message: "MUSIC_CLI_SPOTIFY_CLIENT_ID is required to begin Spotify OAuth authorization",
-			Details: map[string]any{"provider": ProviderID, "env": EnvClientID},
+	return v1.AuthorizationStart{
+		Provider:   ProviderID,
+		Method:     "web_cookie",
+		HandoffURL: strings.TrimRight(p.openBaseURL, "/") + "/",
+	}, nil
+}
+
+// Poll validates a user-provided sp_dc cookie value (or "sp_dc=..." string)
+// against Spotify's Web Player token exchange and persists it locally.
+func (p *Provider) Poll(ctx context.Context, key string) (v1.AuthPollResult, error) {
+	spDC := extractSPDC(key)
+	if spDC == "" {
+		return v1.AuthPollResult{}, &v1.Error{
+			Code:    v1.InvalidArgumentCode,
+			Message: "sp_dc cookie value is required",
+			Details: map[string]any{"provider": ProviderID},
 		}
 	}
 
-	verifier, err := randomBase64URL(32)
-	if err != nil {
-		return v1.AuthorizationStart{}, &v1.Error{Code: v1.InternalCode, Message: "failed to generate PKCE verifier"}
-	}
-	state, err := randomBase64URL(16)
-	if err != nil {
-		return v1.AuthorizationStart{}, &v1.Error{Code: v1.InternalCode, Message: "failed to generate OAuth state"}
-	}
-	sum := sha256.Sum256([]byte(verifier))
-	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
+	prevCookie := p.cookie
+	p.cookie = "sp_dc=" + spDC
+	p.invalidateWebPlayerAuth()
 
-	params := url.Values{}
-	params.Set("client_id", p.clientID)
-	params.Set("response_type", "code")
-	params.Set("redirect_uri", p.redirectURI)
-	params.Set("scope", oauthScopes)
-	params.Set("state", state)
-	params.Set("code_challenge_method", "S256")
-	params.Set("code_challenge", challenge)
+	var profile spUserProfile
+	if err := p.doJSON(ctx, http.MethodGet, "/me", nil, nil, &profile); err != nil {
+		p.cookie = prevCookie
+		p.invalidateWebPlayerAuth()
+		return v1.AuthPollResult{}, err
+	}
+	if profile.ID == "" {
+		p.cookie = prevCookie
+		p.invalidateWebPlayerAuth()
+		return v1.AuthPollResult{}, &v1.Error{
+			Code:    v1.AuthRequiredCode,
+			Message: "spotify sp_dc cookie did not resolve a user profile",
+			Details: map[string]any{"provider": ProviderID},
+		}
+	}
 
-	handoffURL := strings.TrimRight(p.authBaseURL, "/") + "/authorize?" + params.Encode()
-	return v1.AuthorizationStart{
-		Provider:   ProviderID,
-		Method:     "oauth2_pkce",
-		Key:        state,
-		HandoffURL: handoffURL,
+	p.cacheUserID(profile.ID)
+	if err := session.Save(ProviderID, p.cookie); err != nil {
+		return v1.AuthPollResult{}, &v1.Error{
+			Code:    v1.InternalCode,
+			Message: fmt.Sprintf("authorized but failed to save session: %v", err),
+			Details: map[string]any{"provider": ProviderID},
+		}
+	}
+	return v1.AuthPollResult{
+		Provider:    ProviderID,
+		State:       "authorized",
+		Authorized:  true,
+		Description: fmt.Sprintf("session saved locally for %s", profile.ID),
 	}, nil
 }
 
@@ -134,12 +148,4 @@ func (p *Provider) cacheUserID(uid string) {
 	p.userID = uid
 	p.userSet = true
 	p.userMu.Unlock()
-}
-
-func randomBase64URL(n int) (string, error) {
-	buf := make([]byte, n)
-	if _, err := rand.Read(buf); err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(buf), nil
 }
