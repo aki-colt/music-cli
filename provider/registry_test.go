@@ -19,7 +19,7 @@ type catalogOnlyProvider struct {
 	minimalProvider
 }
 
-func (catalogOnlyProvider) Search(context.Context, string, v1.PageRequest) (v1.Page[v1.Track], error) {
+func (catalogOnlyProvider) Search(context.Context, v1.TrackSearchQuery, v1.PageRequest) (v1.Page[v1.Track], error) {
 	return v1.NewPage[v1.Track](nil, nil), nil
 }
 

@@ -81,3 +81,72 @@ func TestBatchWriteResultSummarizesItems(t *testing.T) {
 		t.Fatalf("empty json output")
 	}
 }
+
+func TestParseTimeRange(t *testing.T) {
+	valid := []struct {
+		input string
+		from  string
+		to    string
+	}{
+		{"2024", "2024", "2024"},
+		{"2024-05", "2024-05", "2024-05"},
+		{"2024-05-12", "2024-05-12", "2024-05-12"},
+		{"2020-01..2024-06-30", "2020-01", "2024-06-30"},
+		{"2020..", "2020", ""},
+		{"..2019-12-31", "", "2019-12-31"},
+	}
+	for _, tc := range valid {
+		tr, err := ParseTimeRange(tc.input)
+		if err != nil {
+			t.Fatalf("ParseTimeRange(%q) failed: %v", tc.input, err)
+		}
+		if tr.From != tc.from || tr.To != tc.to {
+			t.Errorf("ParseTimeRange(%q) = %+v, want from=%q to=%q", tc.input, tr, tc.from, tc.to)
+		}
+	}
+
+	invalid := []string{"", "..", "2024-13", "2024-02-30", "2025..2020", "2020-01..2019-12", "2020..2021..2022", "abc"}
+	for _, input := range invalid {
+		if _, err := ParseTimeRange(input); err == nil {
+			t.Errorf("ParseTimeRange(%q) unexpectedly succeeded", input)
+		}
+	}
+}
+
+func TestParseDurationRange(t *testing.T) {
+	valid := []struct {
+		input string
+		min   *int
+		max   *int
+	}{
+		{"180", intPtr(180), intPtr(180)},
+		{"120..300", intPtr(120), intPtr(300)},
+		{"180..", intPtr(180), nil},
+		{"..240", nil, intPtr(240)},
+	}
+	for _, tc := range valid {
+		dr, err := ParseDurationRange(tc.input)
+		if err != nil {
+			t.Fatalf("ParseDurationRange(%q) failed: %v", tc.input, err)
+		}
+		if !equalIntPtr(dr.MinSec, tc.min) || !equalIntPtr(dr.MaxSec, tc.max) {
+			t.Errorf("ParseDurationRange(%q) = %+v, want min=%v max=%v", tc.input, dr, tc.min, tc.max)
+		}
+	}
+
+	invalid := []string{"", "..", "-10", "0", "300..120", "10..20..30", "abc"}
+	for _, input := range invalid {
+		if _, err := ParseDurationRange(input); err == nil {
+			t.Errorf("ParseDurationRange(%q) unexpectedly succeeded", input)
+		}
+	}
+}
+
+func intPtr(v int) *int { return &v }
+
+func equalIntPtr(a, b *int) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}

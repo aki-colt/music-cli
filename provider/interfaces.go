@@ -24,8 +24,15 @@ type CapabilityReporter interface {
 }
 
 type Catalog interface {
-	Search(ctx context.Context, text string, page v1.PageRequest) (v1.Page[v1.Track], error)
+	Search(ctx context.Context, query v1.TrackSearchQuery, page v1.PageRequest) (v1.Page[v1.Track], error)
 	Track(ctx context.Context, id v1.ID) (v1.TrackDetails, error)
+}
+
+// SearchCapable is an optional interface for Catalog providers that support
+// structured search filters (--artist, --album, --time, --duration, --version)
+// or non-default sorting (--sort). Unlisted parameters are rejected with UNSUPPORTED.
+type SearchCapable interface {
+	SearchCapabilities() v1.SearchCapabilities
 }
 
 // Categories is intentionally read-only. A provider must not synthesize

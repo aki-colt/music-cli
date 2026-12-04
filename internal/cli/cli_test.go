@@ -12,15 +12,18 @@ import (
 )
 
 type stubProvider struct {
-	id            string
-	name          string
-	capOverrides  map[v1.Capability]v1.Status
-	tracks        []v1.Track
-	likes         []v1.Like
-	writtenIDs    []v1.ID
-	lastDryRun    bool
-	usedBatchAPI  bool
-	enableBatch   bool
+	id           string
+	name         string
+	capOverrides map[v1.Capability]v1.Status
+	searchCaps   *v1.SearchCapabilities
+	searchCalled bool
+	lastSearch   v1.TrackSearchQuery
+	tracks       []v1.Track
+	likes        []v1.Like
+	writtenIDs   []v1.ID
+	lastDryRun   bool
+	usedBatchAPI bool
+	enableBatch  bool
 }
 
 func (s *stubProvider) ID() string          { return s.id }
@@ -30,7 +33,19 @@ func (s *stubProvider) CapabilityStatus(context.Context) (map[v1.Capability]v1.S
 	return s.capOverrides, nil
 }
 
-func (s *stubProvider) Search(_ context.Context, text string, _ v1.PageRequest) (v1.Page[v1.Track], error) {
+func (s *stubProvider) SearchCapabilities() v1.SearchCapabilities {
+	if s.searchCaps != nil {
+		return *s.searchCaps
+	}
+	return v1.SearchCapabilities{
+		Filters: []v1.SearchFilter{v1.FilterArtist, v1.FilterAlbum, v1.FilterTime, v1.FilterDuration, v1.FilterVersion},
+		Sorts:   []v1.TrackSort{v1.SortRelevance, v1.SortNewest, v1.SortOldest, v1.SortPopularity},
+	}
+}
+
+func (s *stubProvider) Search(_ context.Context, q v1.TrackSearchQuery, _ v1.PageRequest) (v1.Page[v1.Track], error) {
+	s.searchCalled = true
+	s.lastSearch = q
 	return v1.NewPage(s.tracks, nil), nil
 }
 
@@ -482,6 +497,91 @@ func TestMemoryCommandsAndValidation(t *testing.T) {
 		env := decodeEnvelope(t, errOut)
 		if env.Error == nil || env.Error.Code != v1.NotConfiguredCode {
 			t.Fatalf("expected NOT_CONFIGURED, got %+v", env.Error)
+		}
+	})
+}
+
+func TestTrackSearchFiltersAndUnsupportedRejection(t *testing.T) {
+	t.Run("accepts full structured filters and sort when supported", func(t *testing.T) {
+		p := &stubProvider{id: "netease", name: "Netease"}
+		reg, _ := provider.NewRegistry(p)
+		code, out, errOut := runApp(t, reg, nil, "",
+			"--json", "platform", "track", "search",
+			"--artist", "周杰伦",
+			"--album", "叶惠美",
+			"--time", "2003-07..2004-01",
+			"--duration", "180..300",
+			"--version", "studio",
+			"--sort", "newest",
+		)
+		if code != 0 || errOut != "" {
+			t.Fatalf("code=%d out=%q err=%q", code, out, errOut)
+		}
+		if !p.searchCalled {
+			t.Fatal("expected Search to be called")
+		}
+		if p.lastSearch.Artist != "周杰伦" || p.lastSearch.Album != "叶惠美" ||
+			p.lastSearch.Time == nil || p.lastSearch.Time.From != "2003-07" || p.lastSearch.Time.To != "2004-01" ||
+			p.lastSearch.Duration == nil || *p.lastSearch.Duration.MinSec != 180 || *p.lastSearch.Duration.MaxSec != 300 ||
+			p.lastSearch.Version != v1.VersionStudio || p.lastSearch.Sort != v1.SortNewest {
+			t.Fatalf("unexpected parsed query: %+v", p.lastSearch)
+		}
+	})
+
+	t.Run("rejects search with no query, artist, or album", func(t *testing.T) {
+		p := &stubProvider{id: "netease", name: "Netease"}
+		reg, _ := provider.NewRegistry(p)
+		code, _, errOut := runApp(t, reg, nil, "", "--json", "platform", "track", "search", "--time", "2024")
+		if code != 2 {
+			t.Fatalf("code=%d, want 2 (err=%q)", code, errOut)
+		}
+	})
+
+	t.Run("rejects unsupported filter with UNSUPPORTED without calling provider", func(t *testing.T) {
+		p := &stubProvider{
+			id:   "qq",
+			name: "QQ Music",
+			searchCaps: &v1.SearchCapabilities{
+				Filters: []v1.SearchFilter{v1.FilterArtist},
+				Sorts:   []v1.TrackSort{v1.SortRelevance},
+			},
+		}
+		reg, _ := provider.NewRegistry(p)
+		code, _, errOut := runApp(t, reg, nil, "",
+			"--json", "platform", "track", "search", "晴天", "--time", "2003-07")
+		if code != 4 {
+			t.Fatalf("code=%d, want 4 (err=%q)", code, errOut)
+		}
+		if p.searchCalled {
+			t.Fatal("provider Search must not be called when filter is unsupported")
+		}
+		env := decodeEnvelope(t, errOut)
+		if env.Error == nil || env.Error.Code != v1.UnsupportedCode {
+			t.Fatalf("expected UNSUPPORTED, got %+v", env.Error)
+		}
+	})
+
+	t.Run("rejects unsupported sort with UNSUPPORTED without calling provider", func(t *testing.T) {
+		p := &stubProvider{
+			id:   "spotify",
+			name: "Spotify",
+			searchCaps: &v1.SearchCapabilities{
+				Filters: []v1.SearchFilter{v1.FilterArtist, v1.FilterAlbum, v1.FilterTime},
+				Sorts:   []v1.TrackSort{v1.SortRelevance},
+			},
+		}
+		reg, _ := provider.NewRegistry(p)
+		code, _, errOut := runApp(t, reg, nil, "",
+			"--json", "platform", "track", "search", "晴天", "--sort", "newest")
+		if code != 4 {
+			t.Fatalf("code=%d, want 4 (err=%q)", code, errOut)
+		}
+		if p.searchCalled {
+			t.Fatal("provider Search must not be called when sort is unsupported")
+		}
+		env := decodeEnvelope(t, errOut)
+		if env.Error == nil || env.Error.Code != v1.UnsupportedCode {
+			t.Fatalf("expected UNSUPPORTED, got %+v", env.Error)
 		}
 	})
 }

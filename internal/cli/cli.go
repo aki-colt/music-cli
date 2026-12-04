@@ -21,7 +21,7 @@ Usage: music [--json] [--provider ID] <platform|memory> ... [options]
 Platform commands (remote music platforms):
   platform list
   platform auth status | begin
-  platform track search <query> [--limit N] [--cursor TOKEN]
+  platform track search [<query>] [--artist NAME] [--album NAME] [--time SPEC] [--duration SPEC] [--version TYPE] [--sort MODE] [--limit N] [--cursor TOKEN]
   platform track get <track-id>
   platform track related <track-id> [--include-known] [--limit N] [--cursor TOKEN]
   platform category list [--limit N] [--cursor TOKEN]

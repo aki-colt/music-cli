@@ -104,7 +104,11 @@ func invokePlatform(ctx context.Context, pID string, inv invocation, p provider.
 		}
 	case "platform.track.search":
 		if cat, ok := p.(provider.Catalog); ok {
-			return cat.Search(ctx, inv.args[0], inv.page)
+			q := buildTrackSearchQuery(inv)
+			if err := validateSearchSupport(pID, p, q); err != nil {
+				return nil, err
+			}
+			return cat.Search(ctx, q, inv.page)
 		}
 	case "platform.track.get":
 		if cat, ok := p.(provider.Catalog); ok {
@@ -264,4 +268,71 @@ func readTrackIDsFromStdin(r io.Reader, selectedProvider string) ([]v1.ID, strin
 		return nil, p, failure(v1.InvalidArgumentCode, "stdin contained no track IDs", nil)
 	}
 	return ids, p, nil
+}
+
+func buildTrackSearchQuery(inv invocation) v1.TrackSearchQuery {
+	q := v1.TrackSearchQuery{
+		Artist:  strings.TrimSpace(inv.flags["artist"]),
+		Album:   strings.TrimSpace(inv.flags["album"]),
+		Version: v1.TrackVersion(strings.ToLower(inv.flags["version"])),
+		Sort:    v1.TrackSort(strings.ToLower(inv.flags["sort"])),
+	}
+	if len(inv.args) == 1 {
+		q.Query = strings.TrimSpace(inv.args[0])
+	}
+	if raw := inv.flags["time"]; raw != "" {
+		tr, _ := v1.ParseTimeRange(raw)
+		q.Time = &tr
+	}
+	if raw := inv.flags["duration"]; raw != "" {
+		dr, _ := v1.ParseDurationRange(raw)
+		q.Duration = &dr
+	}
+	return q
+}
+
+func validateSearchSupport(pID string, p provider.Provider, q v1.TrackSearchQuery) *v1.Error {
+	caps := provider.SearchCapabilitiesOf(p)
+	hasFilter := func(want v1.SearchFilter) bool {
+		for _, f := range caps.Filters {
+			if f == want {
+				return true
+			}
+		}
+		return false
+	}
+	hasSort := func(want v1.TrackSort) bool {
+		for _, s := range caps.Sorts {
+			if s == want {
+				return true
+			}
+		}
+		return false
+	}
+	reject := func(param string, value any) *v1.Error {
+		return failure(v1.UnsupportedCode, fmt.Sprintf("provider %q does not support search option --%s", pID, param), map[string]any{
+			"provider":  pID,
+			"parameter": param,
+			"value":     value,
+		})
+	}
+	if q.Artist != "" && !hasFilter(v1.FilterArtist) {
+		return reject("artist", q.Artist)
+	}
+	if q.Album != "" && !hasFilter(v1.FilterAlbum) {
+		return reject("album", q.Album)
+	}
+	if q.Time != nil && !hasFilter(v1.FilterTime) {
+		return reject("time", q.Time)
+	}
+	if q.Duration != nil && !hasFilter(v1.FilterDuration) {
+		return reject("duration", q.Duration)
+	}
+	if q.Version != "" && !hasFilter(v1.FilterVersion) {
+		return reject("version", q.Version)
+	}
+	if q.Sort != "" && !hasSort(q.Sort) {
+		return reject("sort", q.Sort)
+	}
+	return nil
 }

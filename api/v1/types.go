@@ -109,6 +109,7 @@ type ProviderInfo struct {
 	ID           string                `json:"id"`
 	DisplayName  string                `json:"display_name"`
 	Capabilities map[Capability]Status `json:"capabilities"`
+	Search       *SearchCapabilities   `json:"search,omitempty"`
 }
 
 type NameRef struct {

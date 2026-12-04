@@ -120,11 +120,35 @@ func Inspect(ctx context.Context, p Provider) (v1.ProviderInfo, error) {
 			caps[cap] = st
 		}
 	}
-	return v1.ProviderInfo{
+	info := v1.ProviderInfo{
 		ID:           p.ID(),
 		DisplayName:  p.DisplayName(),
 		Capabilities: caps,
-	}, nil
+	}
+	if implements[Catalog](p) {
+		sc := SearchCapabilitiesOf(p)
+		info.Search = &sc
+	}
+	return info, nil
+}
+
+// SearchCapabilitiesOf returns the declared search filters and sorts for p.
+// Providers that do not implement SearchCapable default to keyword-only relevance search.
+func SearchCapabilitiesOf(p Provider) v1.SearchCapabilities {
+	if sc, ok := p.(SearchCapable); ok {
+		caps := sc.SearchCapabilities()
+		if caps.Filters == nil {
+			caps.Filters = []v1.SearchFilter{}
+		}
+		if len(caps.Sorts) == 0 {
+			caps.Sorts = []v1.TrackSort{v1.SortRelevance}
+		}
+		return caps
+	}
+	return v1.SearchCapabilities{
+		Filters: []v1.SearchFilter{},
+		Sorts:   []v1.TrackSort{v1.SortRelevance},
+	}
 }
 
 func implements[T any](p Provider) bool {

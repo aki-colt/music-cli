@@ -32,7 +32,7 @@ go build -o music ./cmd/music
 | --- | --- |
 | `platform list` | 列出已注册平台及各项能力状态 |
 | `platform auth status \| begin` | 查询认证状态或启动平台授权交接 |
-| `platform track search <query>` | 平台目录搜索，返回精确 `track-id` |
+| `platform track search [<query>] [--artist NAME] [--album NAME] [--time SPEC] [--duration SPEC] [--version TYPE] [--sort MODE]` | 平台目录搜索，支持结构化过滤与排序；传入当前平台不支持的参数时直接报 `UNSUPPORTED`（绝不静默忽略） |
 | `platform track get <track-id>` | 精确版本详情（含同作品其他版本与平台分类） |
 | `platform track related <track-id> [--include-known]` | 从精确版本发现相似候选 |
 | `platform category list` | 读取平台原生分类（只读） |

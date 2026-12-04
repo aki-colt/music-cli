@@ -23,7 +23,7 @@ var contracts = map[string]commandSpec{
 	"platform.list":            {min: 0, max: 0},
 	"platform.auth.status":     {min: 0, max: 0},
 	"platform.auth.begin":      {min: 0, max: 0, cap: v1.AccountAuth},
-	"platform.track.search":    {min: 1, max: 1, cap: v1.CatalogSearch, paged: true},
+	"platform.track.search":    {min: 0, max: 1, cap: v1.CatalogSearch, paged: true, options: []string{"artist", "album", "time", "duration", "version", "sort"}},
 	"platform.track.get":       {min: 1, max: 1, cap: v1.TrackGet},
 	"platform.track.related":   {min: 1, max: 1, cap: v1.DiscoverBySeed, paged: true, options: []string{"include-known"}},
 	"platform.category.list":   {min: 0, max: 0, cap: v1.PlatformCategories, paged: true},
@@ -66,6 +66,12 @@ var knownFlags = map[string]flagDef{
 	"stdin":         {isBool: true},
 	"include-known": {isBool: true},
 	"since":         {},
+	"artist":        {},
+	"album":         {},
+	"time":          {},
+	"duration":      {},
+	"version":       {},
+	"sort":          {},
 	"likes":         {isBool: true},
 	"add":           {repeatable: true},
 	"remove":        {repeatable: true},
@@ -271,7 +277,36 @@ func validateCommandArgs(inv *invocation) *v1.Error {
 	}
 
 	switch inv.command {
-	case "platform.track.search", "platform.playlist.create":
+	case "platform.track.search":
+		var query string
+		if len(inv.args) == 1 {
+			query = strings.TrimSpace(inv.args[0])
+			if query == "" {
+				return failure(v1.InvalidArgumentCode, "search query must not be blank", nil)
+			}
+		}
+		artist := strings.TrimSpace(inv.flags["artist"])
+		album := strings.TrimSpace(inv.flags["album"])
+		if query == "" && artist == "" && album == "" {
+			return failure(v1.UsageCode, "expected a search query, --artist, or --album", nil)
+		}
+		if raw := inv.flags["time"]; raw != "" {
+			if _, err := v1.ParseTimeRange(raw); err != nil {
+				return failure(v1.InvalidArgumentCode, err.Error(), map[string]any{"option": "time", "value": raw})
+			}
+		}
+		if raw := inv.flags["duration"]; raw != "" {
+			if _, err := v1.ParseDurationRange(raw); err != nil {
+				return failure(v1.InvalidArgumentCode, err.Error(), map[string]any{"option": "duration", "value": raw})
+			}
+		}
+		if raw := strings.ToLower(inv.flags["version"]); raw != "" && !v1.ValidTrackVersion(raw) {
+			return failure(v1.InvalidArgumentCode, "version must be studio, live, acoustic, remaster, or instrumental", map[string]any{"option": "version", "value": raw})
+		}
+		if raw := strings.ToLower(inv.flags["sort"]); raw != "" && !v1.ValidTrackSort(raw) {
+			return failure(v1.InvalidArgumentCode, "sort must be relevance, newest, oldest, or popularity", map[string]any{"option": "sort", "value": raw})
+		}
+	case "platform.playlist.create":
 		if strings.TrimSpace(inv.args[0]) == "" {
 			return failure(v1.InvalidArgumentCode, "argument must not be blank", nil)
 		}
