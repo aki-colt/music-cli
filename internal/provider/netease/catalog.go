@@ -202,6 +202,9 @@ func (p *Provider) Related(ctx context.Context, seed v1.ID, _ bool, page v1.Page
 			Reason:            "netease.simi_song",
 		})
 	}
+	if len(items) > page.Limit {
+		items = items[:page.Limit]
+	}
 	return v1.NewPage(items, nil), nil
 }
 
