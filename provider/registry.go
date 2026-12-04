@@ -105,6 +105,7 @@ func Inspect(ctx context.Context, p Provider) (v1.ProviderInfo, error) {
 		v1.LikesRead:          statusIf(implements[Library](p)),
 		v1.PlaylistCreate:     statusIf(implements[LibraryWriter](p)),
 		v1.PlaylistWrite:      statusIf(implements[LibraryWriter](p)),
+		v1.PlaylistDelete:     statusIf(implements[PlaylistDeleter](p)),
 		v1.LikesWrite:         statusIf(implements[LibraryWriter](p)),
 		v1.HistoryRecent:      statusIf(implements[History](p)),
 		v1.HistoryTop:         statusIf(implements[History](p)),

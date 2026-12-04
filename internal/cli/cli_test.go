@@ -96,6 +96,15 @@ func (s *stubProvider) CreatePlaylist(_ context.Context, _ string, opts v1.Write
 	return v1.WriteResult{Changed: !opts.DryRun, WouldChange: &would, DryRun: opts.DryRun, PlaylistID: &id}, nil
 }
 
+func (s *stubProvider) DeletePlaylist(_ context.Context, pid v1.ID, opts v1.WriteOptions) (v1.WriteResult, error) {
+	s.lastDryRun = opts.DryRun
+	if !opts.DryRun {
+		s.writtenIDs = append(s.writtenIDs, pid)
+	}
+	would := true
+	return v1.WriteResult{Changed: !opts.DryRun, WouldChange: &would, DryRun: opts.DryRun, PlaylistID: &pid}, nil
+}
+
 func (s *stubProvider) SetPlaylistEntry(_ context.Context, pid, tid v1.ID, _ bool, opts v1.WriteOptions) (v1.WriteResult, error) {
 	s.lastDryRun = opts.DryRun
 	if !opts.DryRun {
@@ -582,6 +591,67 @@ func TestTrackSearchFiltersAndUnsupportedRejection(t *testing.T) {
 		env := decodeEnvelope(t, errOut)
 		if env.Error == nil || env.Error.Code != v1.UnsupportedCode {
 			t.Fatalf("expected UNSUPPORTED, got %+v", env.Error)
+		}
+	})
+}
+
+func TestGuidePerCommandHelpAndPlaylistDelete(t *testing.T) {
+	t.Run("root guide text and json", func(t *testing.T) {
+		code, out, errOut := runApp(t, nil, nil, "", "guide")
+		if code != 0 || errOut != "" || !strings.Contains(out, "Music CLI") || !strings.Contains(out, "--yes") {
+			t.Fatalf("guide text failed: code=%d out=%q err=%q", code, out, errOut)
+		}
+		code, out, errOut = runApp(t, nil, nil, "", "--json", "guide")
+		if code != 0 || errOut != "" {
+			t.Fatalf("guide json failed: code=%d err=%q", code, errOut)
+		}
+		env := decodeEnvelope(t, out)
+		if !env.OK || env.Command != "guide" {
+			t.Fatalf("unexpected guide envelope: %+v", env)
+		}
+	})
+
+	t.Run("per-command and group help", func(t *testing.T) {
+		cases := []struct {
+			args     []string
+			contains string
+		}{
+			{[]string{"platform", "--help"}, "platform auth"},
+			{[]string{"platform", "track", "search", "--help"}, "--duration"},
+			{[]string{"platform", "playlist", "delete", "--help"}, "--yes"},
+			{[]string{"memory", "tag", "--help"}, "--stdin"},
+		}
+		for _, tc := range cases {
+			code, out, errOut := runApp(t, nil, nil, "", tc.args...)
+			if code != 0 || errOut != "" || !strings.Contains(out, tc.contains) {
+				t.Fatalf("help %v failed: code=%d out=%q err=%q", tc.args, code, out, errOut)
+			}
+		}
+	})
+
+	t.Run("playlist delete requires --yes unless --dry-run", func(t *testing.T) {
+		p := &stubProvider{id: "netease", name: "Netease"}
+		reg, _ := provider.NewRegistry(p)
+
+		// Without --yes and without --dry-run: rejected with exit code 2
+		code, _, errOut := runApp(t, reg, nil, "", "--json", "platform", "playlist", "delete", "netease:playlist:99")
+		if code != 2 {
+			t.Fatalf("expected exit 2 without --yes, got %d (err=%q)", code, errOut)
+		}
+		if len(p.writtenIDs) != 0 {
+			t.Fatalf("must not delete without --yes, got %v", p.writtenIDs)
+		}
+
+		// With --dry-run: allowed without --yes and does not write
+		code, out, errOut := runApp(t, reg, nil, "", "--json", "platform", "playlist", "delete", "netease:playlist:99", "--dry-run")
+		if code != 0 || errOut != "" || len(p.writtenIDs) != 0 {
+			t.Fatalf("dry-run delete failed: code=%d out=%q err=%q written=%v", code, out, errOut, p.writtenIDs)
+		}
+
+		// With --yes: executes deletion
+		code, out, errOut = runApp(t, reg, nil, "", "--json", "platform", "playlist", "delete", "netease:playlist:99", "--yes")
+		if code != 0 || errOut != "" || len(p.writtenIDs) != 1 || p.writtenIDs[0] != "netease:playlist:99" {
+			t.Fatalf("confirmed delete failed: code=%d out=%q err=%q written=%v", code, out, errOut, p.writtenIDs)
 		}
 	})
 }

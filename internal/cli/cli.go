@@ -14,44 +14,6 @@ import (
 	"musiccli/provider"
 )
 
-const helpText = `Music CLI — Agent-first cross-platform music & playlist governance
-
-Usage: music [--json] [--provider ID] <platform|memory> ... [options]
-
-Platform commands (remote music platforms):
-  platform list
-  platform auth status | begin | poll <key>
-  platform track search [<query>] [--artist NAME] [--album NAME] [--time SPEC] [--duration SPEC] [--version TYPE] [--sort MODE] [--limit N] [--cursor TOKEN]
-  platform track get <track-id>
-  platform track related <track-id> [--include-known] [--limit N] [--cursor TOKEN]
-  platform category list [--limit N] [--cursor TOKEN]
-  platform category search <category-id>... [--mode all|any] [--limit N] [--cursor TOKEN]
-  platform playlist list [--scope all|mine|saved|likes] [--limit N] [--cursor TOKEN]
-  platform playlist tracks <playlist-id> [--limit N] [--cursor TOKEN]
-  platform playlist find <track-id> [--playlist-id ID] [--limit N] [--cursor TOKEN]
-  platform playlist create <name> [--dry-run]
-  platform playlist add <playlist-id> <track-id>... [--stdin] [--dry-run]
-  platform playlist remove <playlist-id> <track-id>... [--stdin] [--dry-run]
-  platform playlist likes [--limit N] [--cursor TOKEN]
-  platform playlist like <track-id>... [--stdin] [--dry-run]
-  platform playlist unlike <track-id>... [--stdin] [--dry-run]
-  platform profile recent [--since YYYY-MM-DD|RFC3339] [--limit N] [--cursor TOKEN]
-  platform profile top [--since YYYY-MM-DD|RFC3339] [--limit N] [--cursor TOKEN]
-  platform profile taste [--since YYYY-MM-DD|RFC3339] [--limit N] [--cursor TOKEN]
-
-Memory commands (local SQLite metadata, tags & feedback — no audio stored):
-  memory sync <playlist-id> | --likes [--provider ID]
-  memory tag <track-id>... [--add k:v]... [--remove k:v]...
-  memory tag --stdin
-  memory tags [--namespace k] [--limit N] [--cursor TOKEN]
-  memory query [--tag k:v]... [--mode all|any] [--playlist-id ID] [--untagged] [--limit N] [--cursor TOKEN]
-  memory feedback <track-id> --action accept|skip|reject [--reason TEXT]
-  memory feedbacks [--action accept|skip|reject] [--limit N] [--cursor TOKEN]
-
-IDs use exact provider:kind:id (e.g. netease:track:123, netease:playlist:456).
-Use --json for structured JSON envelopes (stdout on success, stderr on error).
-`
-
 // App wires CLI I/O streams, registered platform providers, and local memory store.
 type App struct {
 	Registry *provider.Registry
@@ -77,35 +39,50 @@ func (a *App) Run(ctx context.Context, args []string) int {
 	}
 
 	asJSON := isJSON(args)
-	inv, showHelp, cliErr := parse(args)
-	if showHelp {
-		_, _ = fmt.Fprint(stdout, helpText)
+	inv, helpOut, cliErr := parse(args)
+	if helpOut != "" {
+		_, _ = fmt.Fprint(stdout, helpOut)
 		return 0
 	}
 
 	envelope := v1.Envelope{SchemaVersion: v1.Version, Command: inv.command, Provider: inv.provider}
 	if cliErr == nil {
-		var result any
-		if strings.HasPrefix(inv.command, "memory.") {
-			envelope.Provider, result, cliErr = a.executeMemory(ctx, inv, stdin)
-		} else {
-			envelope.Provider, result, cliErr = a.executePlatform(ctx, inv, stdin)
-		}
-		if cliErr == nil {
-			data, err := json.Marshal(result)
+		if inv.command == "guide" {
+			if !asJSON {
+				_, _ = fmt.Fprint(stdout, agentGuideText)
+				return 0
+			}
+			data, err := json.Marshal(agentGuideDoc())
 			if err == nil {
 				envelope.OK, envelope.Data = true, data
-				if asJSON {
-					err = encode(stdout, envelope, false)
-				} else {
-					err = encode(stdout, result, true)
-				}
-				if err == nil {
+				if err = encode(stdout, envelope, false); err == nil {
 					return 0
 				}
 			}
-			envelope.OK, envelope.Data = false, nil
 			cliErr = failure(v1.InternalCode, "could not encode output", nil)
+		} else {
+			var result any
+			if strings.HasPrefix(inv.command, "memory.") {
+				envelope.Provider, result, cliErr = a.executeMemory(ctx, inv, stdin)
+			} else {
+				envelope.Provider, result, cliErr = a.executePlatform(ctx, inv, stdin)
+			}
+			if cliErr == nil {
+				data, err := json.Marshal(result)
+				if err == nil {
+					envelope.OK, envelope.Data = true, data
+					if asJSON {
+						err = encode(stdout, envelope, false)
+					} else {
+						err = encode(stdout, result, true)
+					}
+					if err == nil {
+						return 0
+					}
+				}
+				envelope.OK, envelope.Data = false, nil
+				cliErr = failure(v1.InternalCode, "could not encode output", nil)
+			}
 		}
 	}
 

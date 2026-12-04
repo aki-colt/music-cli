@@ -67,6 +67,12 @@ type BatchLibraryWriter interface {
 	SetLikedBatch(ctx context.Context, trackIDs []v1.ID, present bool, options v1.WriteOptions) (v1.BatchWriteResult, error)
 }
 
+// PlaylistDeleter is an optional interface for platforms supporting playlist deletion.
+// Callers must require explicit user confirmation (--yes) before invoking without DryRun.
+type PlaylistDeleter interface {
+	DeletePlaylist(ctx context.Context, playlistID v1.ID, options v1.WriteOptions) (v1.WriteResult, error)
+}
+
 type History interface {
 	Recent(ctx context.Context, window v1.HistoryWindow, page v1.PageRequest) (v1.Page[v1.PlayEvent], error)
 	Top(ctx context.Context, window v1.HistoryWindow, page v1.PageRequest) (v1.Page[v1.TopTrack], error)

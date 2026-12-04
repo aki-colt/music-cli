@@ -245,6 +245,28 @@ func (p *Provider) CreatePlaylist(ctx context.Context, name string, options v1.W
 	return v1.WriteResult{Changed: true, WouldChange: &would, DryRun: false, PlaylistID: &pid}, nil
 }
 
+func (p *Provider) DeletePlaylist(ctx context.Context, playlistID v1.ID, options v1.WriteOptions) (v1.WriteResult, error) {
+	if _, err := p.currentUserID(ctx); err != nil {
+		return v1.WriteResult{}, err
+	}
+	_, pidNative, err := v1.ParseID(string(playlistID), v1.PlaylistKind)
+	if err != nil {
+		return v1.WriteResult{}, &v1.Error{Code: v1.InvalidIDCode, Message: err.Error()}
+	}
+	if options.DryRun {
+		would := true
+		return v1.WriteResult{Changed: false, WouldChange: &would, DryRun: true, PlaylistID: &playlistID}, nil
+	}
+	err = p.postWeAPI(ctx, "/weapi/playlist/remove", map[string]any{
+		"ids": "[" + pidNative + "]",
+	}, nil)
+	if err != nil {
+		return v1.WriteResult{}, err
+	}
+	would := true
+	return v1.WriteResult{Changed: true, WouldChange: &would, DryRun: false, PlaylistID: &playlistID}, nil
+}
+
 func (p *Provider) SetPlaylistEntry(ctx context.Context, playlistID, trackID v1.ID, present bool, options v1.WriteOptions) (v1.WriteResult, error) {
 	batch, err := p.SetPlaylistEntries(ctx, playlistID, []v1.ID{trackID}, present, options)
 	if err != nil {

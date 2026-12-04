@@ -31,7 +31,7 @@ go build -o music ./cmd/music
 | 命令 | 语义 |
 | --- | --- |
 | `platform list` | 列出已注册平台及各项能力状态 |
-| `platform auth status \| begin` | 查询认证状态或启动平台授权交接 |
+| `platform auth status \| begin \| poll <key>` | 查询认证状态、启动扫码交接或轮询保存会话 |
 | `platform track search [<query>] [--artist NAME] [--album NAME] [--time SPEC] [--duration SPEC] [--version TYPE] [--sort MODE]` | 平台目录搜索，支持结构化过滤与排序；传入当前平台不支持的参数时直接报 `UNSUPPORTED`（绝不静默忽略） |
 | `platform track get <track-id>` | 精确版本详情（含同作品其他版本与平台分类） |
 | `platform track related <track-id> [--include-known]` | 从精确版本发现相似候选 |
@@ -41,6 +41,7 @@ go build -o music ./cmd/music
 | `platform playlist tracks <playlist-id>` | 查看歌单曲目及精确版本 |
 | `platform playlist find <track-id> [--playlist-id ID]` | 查询曲目所在歌单 |
 | `platform playlist create <name> [--dry-run]` | 显式创建自有歌单 |
+| `platform playlist delete <playlist-id> [--dry-run] [--yes]` | 删除自有歌单（破坏性操作：非 `--dry-run` 时必须经用户同意并显式传 `--yes`） |
 | `platform playlist add\|remove <playlist-id> <track-id>… [--stdin] [--dry-run]` | 批量增删歌单曲目，支持 `--stdin` 与预演 |
 | `platform playlist likes` | 读取喜欢列表 |
 | `platform playlist like\|unlike <track-id>… [--stdin] [--dry-run]` | 批量喜欢/取消喜欢，支持 `--stdin` 与预演 |

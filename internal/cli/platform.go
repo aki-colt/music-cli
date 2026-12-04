@@ -158,6 +158,10 @@ func invokePlatform(ctx context.Context, pID string, inv invocation, p provider.
 		if w, ok := p.(provider.LibraryWriter); ok {
 			return w.CreatePlaylist(ctx, strings.TrimSpace(inv.args[0]), write)
 		}
+	case "platform.playlist.delete":
+		if d, ok := p.(provider.PlaylistDeleter); ok {
+			return d.DeletePlaylist(ctx, v1.ID(inv.args[0]), write)
+		}
 	case "platform.playlist.add", "platform.playlist.remove":
 		present := inv.command == "platform.playlist.add"
 		playlistID := v1.ID(inv.args[0])

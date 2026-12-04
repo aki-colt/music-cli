@@ -105,6 +105,7 @@ func (p *Provider) CapabilityStatus(context.Context) (map[v1.Capability]v1.Statu
 		v1.PlaylistRead:   v1.RequiresAuth,
 		v1.PlaylistCreate: v1.RequiresAuth,
 		v1.PlaylistWrite:  v1.RequiresAuth,
+		v1.PlaylistDelete: v1.RequiresAuth,
 		v1.LikesRead:      v1.RequiresAuth,
 		v1.LikesWrite:     v1.RequiresAuth,
 		v1.HistoryRecent:  v1.RequiresAuth,

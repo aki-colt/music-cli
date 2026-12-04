@@ -97,6 +97,7 @@ const (
 	PlaylistRead       Capability = "platform.playlist.read"
 	PlaylistCreate     Capability = "platform.playlist.create"
 	PlaylistWrite      Capability = "platform.playlist.write"
+	PlaylistDelete     Capability = "platform.playlist.delete"
 	LikesRead          Capability = "platform.playlist.likes.read"
 	LikesWrite         Capability = "platform.playlist.likes.write"
 	HistoryRecent      Capability = "platform.profile.recent"

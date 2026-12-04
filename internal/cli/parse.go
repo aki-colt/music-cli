@@ -20,6 +20,7 @@ type commandSpec struct {
 }
 
 var contracts = map[string]commandSpec{
+	"guide":                    {min: 0, max: 0},
 	"platform.list":            {min: 0, max: 0},
 	"platform.auth.status":     {min: 0, max: 0},
 	"platform.auth.begin":      {min: 0, max: 0, cap: v1.AccountAuth},
@@ -33,6 +34,7 @@ var contracts = map[string]commandSpec{
 	"platform.playlist.tracks": {min: 1, max: 1, cap: v1.PlaylistRead, paged: true},
 	"platform.playlist.find":   {min: 1, max: 1, cap: v1.PlaylistRead, paged: true, options: []string{"playlist-id"}},
 	"platform.playlist.create": {min: 1, max: 1, cap: v1.PlaylistCreate, options: []string{"dry-run"}},
+	"platform.playlist.delete": {min: 1, max: 1, cap: v1.PlaylistDelete, options: []string{"dry-run", "yes"}},
 	"platform.playlist.add":    {min: 1, max: unlimitedArgs, cap: v1.PlaylistWrite, options: []string{"stdin", "dry-run"}},
 	"platform.playlist.remove": {min: 1, max: unlimitedArgs, cap: v1.PlaylistWrite, options: []string{"stdin", "dry-run"}},
 	"platform.playlist.likes":  {min: 0, max: 0, cap: v1.LikesRead, paged: true},
@@ -64,6 +66,7 @@ var knownFlags = map[string]flagDef{
 	"scope":         {},
 	"playlist-id":   {},
 	"dry-run":       {isBool: true},
+	"yes":           {isBool: true},
 	"stdin":         {isBool: true},
 	"include-known": {isBool: true},
 	"since":         {},
@@ -104,12 +107,13 @@ func isJSON(args []string) bool {
 	return false
 }
 
-func parse(args []string) (inv invocation, showHelp bool, err *v1.Error) {
+func parse(args []string) (inv invocation, helpOut string, err *v1.Error) {
 	inv.flags = map[string]string{}
 	inv.multi = map[string][]string{}
 	inv.page.Limit = 20
 
 	pos := make([]string, 0, len(args))
+	wantHelp := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
@@ -117,33 +121,40 @@ func parse(args []string) (inv invocation, showHelp bool, err *v1.Error) {
 			break
 		}
 		if arg == "-h" || arg == "--help" {
-			return inv, true, nil
+			wantHelp = true
+			continue
 		}
 		if strings.HasPrefix(arg, "-") {
 			name, value, inline := strings.Cut(strings.TrimPrefix(arg, "--"), "=")
 			def, exists := knownFlags[name]
 			if !exists || !strings.HasPrefix(arg, "--") {
-				return inv, false, failure(v1.UsageCode, "unknown option", map[string]any{"option": arg})
+				if wantHelp {
+					continue
+				}
+				return inv, "", failure(v1.UsageCode, "unknown option", map[string]any{"option": arg})
 			}
 			if !def.repeatable {
 				if _, dup := inv.flags[name]; dup {
-					return inv, false, failure(v1.UsageCode, "repeated option", map[string]any{"option": arg})
+					return inv, "", failure(v1.UsageCode, "repeated option", map[string]any{"option": arg})
 				}
 			}
 			if def.isBool {
 				if inline {
-					return inv, false, failure(v1.UsageCode, "boolean option does not take a value", map[string]any{"option": arg})
+					return inv, "", failure(v1.UsageCode, "boolean option does not take a value", map[string]any{"option": arg})
 				}
 				value = "true"
 			} else if !inline {
 				if i+1 == len(args) || strings.HasPrefix(args[i+1], "--") {
-					return inv, false, failure(v1.UsageCode, "option requires a value", map[string]any{"option": arg})
+					if wantHelp {
+						continue
+					}
+					return inv, "", failure(v1.UsageCode, "option requires a value", map[string]any{"option": arg})
 				}
 				i++
 				value = args[i]
 			}
 			if value == "" {
-				return inv, false, failure(v1.InvalidArgumentCode, "option value is empty", map[string]any{"option": arg})
+				return inv, "", failure(v1.InvalidArgumentCode, "option value is empty", map[string]any{"option": arg})
 			}
 			if def.repeatable {
 				inv.multi[name] = append(inv.multi[name], value)
@@ -155,31 +166,40 @@ func parse(args []string) (inv invocation, showHelp bool, err *v1.Error) {
 		}
 	}
 
+	if wantHelp {
+		return inv, helpFor(pos), nil
+	}
 	if len(pos) == 0 && len(inv.flags) == 0 && len(inv.multi) == 0 {
-		return inv, true, nil
+		return inv, rootHelpText, nil
 	}
 	cmd, rest, cmdErr := resolveCommand(pos)
 	if cmdErr != nil {
-		return inv, false, cmdErr
+		return inv, "", cmdErr
 	}
 	inv.command = cmd
 	inv.args = rest
 
 	spec, ok := contracts[inv.command]
 	if !ok || len(inv.args) < spec.min || (spec.max != unlimitedArgs && len(inv.args) > spec.max) {
-		return inv, false, failure(v1.UsageCode, "unknown command or wrong argument count (use --help)", nil)
+		return inv, "", failure(v1.UsageCode, "unknown command or wrong argument count (use --help)", nil)
 	}
 
 	if err := validateOptions(&inv, spec); err != nil {
-		return inv, false, err
+		return inv, "", err
 	}
 	if err := validateCommandArgs(&inv); err != nil {
-		return inv, false, err
+		return inv, "", err
 	}
-	return inv, false, nil
+	return inv, "", nil
 }
 
 func resolveCommand(pos []string) (string, []string, *v1.Error) {
+	if len(pos) == 0 {
+		return "", nil, failure(v1.UsageCode, "expected a command (use --help)", nil)
+	}
+	if pos[0] == "guide" {
+		return "guide", pos[1:], nil
+	}
 	if len(pos) < 2 {
 		return "", nil, failure(v1.UsageCode, "expected a command group and action (use --help)", nil)
 	}
@@ -195,7 +215,7 @@ func resolveCommand(pos []string) (string, []string, *v1.Error) {
 	case "memory":
 		return "memory." + pos[1], pos[2:], nil
 	default:
-		return "", nil, failure(v1.UsageCode, "unknown command group; expected platform or memory (use --help)", nil)
+		return "", nil, failure(v1.UsageCode, "unknown command group; expected guide, platform, or memory (use --help)", nil)
 	}
 }
 
@@ -207,7 +227,7 @@ func validateOptions(inv *invocation, spec commandSpec) *v1.Error {
 
 	allowed := map[string]bool{
 		"json":     true,
-		"provider": inv.command != "platform.list" && (!strings.HasPrefix(inv.command, "memory.") || inv.command == "memory.sync"),
+		"provider": inv.command != "guide" && inv.command != "platform.list" && (!strings.HasPrefix(inv.command, "memory.") || inv.command == "memory.sync"),
 	}
 	for _, opt := range spec.options {
 		allowed[opt] = true
@@ -321,6 +341,13 @@ func validateCommandArgs(inv *invocation) *v1.Error {
 		}
 	case "platform.playlist.tracks":
 		return checkID(inv.args[0], v1.PlaylistKind, true)
+	case "platform.playlist.delete":
+		if err := checkID(inv.args[0], v1.PlaylistKind, true); err != nil {
+			return err
+		}
+		if inv.flags["dry-run"] != "true" && inv.flags["yes"] != "true" {
+			return failure(v1.InvalidArgumentCode, "deleting a playlist requires explicit user confirmation (--yes), or use --dry-run to preview", nil)
+		}
 	case "platform.playlist.find":
 		if err := checkID(inv.args[0], v1.TrackKind, true); err != nil {
 			return err
