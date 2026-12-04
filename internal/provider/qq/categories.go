@@ -3,6 +3,7 @@ package qq
 import (
 	"context"
 	"fmt"
+	"html"
 	"net/url"
 	"strconv"
 	"strings"
@@ -37,15 +38,16 @@ func (p *Provider) ListCategories(ctx context.Context, page v1.PageRequest) (v1.
 
 	all := make([]v1.Category, 0)
 	for _, grp := range resp.Data.Categories {
+		groupName := strings.TrimSpace(html.UnescapeString(grp.GroupName))
 		for _, item := range grp.Items {
-			name := strings.TrimSpace(item.Name)
+			name := strings.TrimSpace(html.UnescapeString(item.Name))
 			if item.ID <= 0 || name == "" {
 				continue
 			}
 			all = append(all, v1.Category{
 				ID:       v1.ID(fmt.Sprintf("%s:category:%d", ProviderID, item.ID)),
 				Name:     name,
-				Group:    strings.TrimSpace(grp.GroupName),
+				Group:    groupName,
 				Source:   ProviderID,
 				Writable: false,
 			})

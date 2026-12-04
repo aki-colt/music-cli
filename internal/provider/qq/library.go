@@ -85,21 +85,31 @@ func (p *Provider) Tracks(ctx context.Context, playlistID v1.ID, page v1.PageReq
 		limit = 20
 	}
 
-	var disstid any = native
-	if numID, parseErr := strconv.ParseInt(native, 10, 64); parseErr == nil {
-		disstid = numID
+	param := map[string]any{
+		"song_begin":   offset,
+		"song_num":     limit,
+		"onlysonglist": 0,
+	}
+	if native == strconv.Itoa(qqLikesDirID) {
+		uin, err := p.requireUIN(ctx)
+		if err != nil {
+			return v1.Page[v1.PlaylistEntry]{}, err
+		}
+		param["dirid"] = qqLikesDirID
+		param["uin"] = uin
+	} else {
+		var disstid any = native
+		if numID, parseErr := strconv.ParseInt(native, 10, 64); parseErr == nil {
+			disstid = numID
+		}
+		param["disstid"] = disstid
 	}
 
 	var resp struct {
 		TotalSongNum int      `json:"total_song_num"`
 		SongList     []qqSong `json:"songlist"`
 	}
-	err = p.callMusicu(ctx, "req_tracks", "music.srfDissInfo.aiDissInfo", "uniform_get_Dissinfo", map[string]any{
-		"disstid":      disstid,
-		"song_begin":   offset,
-		"song_num":     limit,
-		"onlysonglist": 0,
-	}, &resp)
+	err = p.callMusicu(ctx, "req_tracks", "music.srfDissInfo.aiDissInfo", "uniform_get_Dissinfo", param, &resp)
 	if err != nil {
 		return v1.Page[v1.PlaylistEntry]{}, err
 	}
@@ -180,13 +190,15 @@ func (p *Provider) Likes(ctx context.Context, page v1.PageRequest) (v1.Page[v1.L
 	}
 
 	var resp struct {
-		Total    int      `json:"total"`
-		SongList []qqSong `json:"songlist"`
+		TotalSongNum int      `json:"total_song_num"`
+		SongList     []qqSong `json:"songlist"`
 	}
-	err = p.callMusicu(ctx, "req_likes", "music.musicasset.PlaylistDetailRead", "GetFavoriteSongs", map[string]any{
-		"uin":    uin,
-		"offset": offset,
-		"limit":  limit,
+	err = p.callMusicu(ctx, "req_likes", "music.srfDissInfo.aiDissInfo", "uniform_get_Dissinfo", map[string]any{
+		"dirid":        qqLikesDirID,
+		"uin":          uin,
+		"song_begin":   offset,
+		"song_num":     limit,
+		"onlysonglist": 0,
 	}, &resp)
 	if err != nil {
 		return v1.Page[v1.Like]{}, err
@@ -196,8 +208,11 @@ func (p *Provider) Likes(ctx context.Context, page v1.PageRequest) (v1.Page[v1.L
 	for _, s := range resp.SongList {
 		likes = append(likes, v1.Like{Track: s.toTrack()})
 	}
+	if len(likes) > limit {
+		likes = likes[:limit]
+	}
 	var next *string
-	if offset+len(likes) < resp.Total && len(likes) > 0 {
+	if offset+len(likes) < resp.TotalSongNum && len(likes) > 0 {
 		token := strconv.Itoa(offset + len(likes))
 		next = &token
 	}

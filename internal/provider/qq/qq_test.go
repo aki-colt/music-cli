@@ -116,12 +116,16 @@ func TestQQCapabilitiesWithoutAndWithSession(t *testing.T) {
 		v1.PlaylistDelete,
 		v1.LikesRead,
 		v1.LikesWrite,
+		v1.HistoryRecent,
 	} {
 		if info.Capabilities[cap] != v1.RequiresAuth {
 			t.Errorf("%s without session = %q, want requires_auth", cap, info.Capabilities[cap])
 		}
 	}
-	for _, cap := range []v1.Capability{v1.DiscoverBySeed, v1.HistoryRecent, v1.HistoryTop, v1.TasteSnapshot} {
+	if info.Capabilities[v1.DiscoverBySeed] != v1.Available {
+		t.Errorf("DiscoverBySeed = %q, want available", info.Capabilities[v1.DiscoverBySeed])
+	}
+	for _, cap := range []v1.Capability{v1.HistoryTop, v1.TasteSnapshot} {
 		if info.Capabilities[cap] != v1.Unsupported {
 			t.Errorf("%s = %q, want unsupported", cap, info.Capabilities[cap])
 		}
@@ -130,15 +134,18 @@ func TestQQCapabilitiesWithoutAndWithSession(t *testing.T) {
 		t.Fatalf("unexpected Search capabilities: %+v", info.Search)
 	}
 
-	// Both qm_keyst and qqmusic_key unlock account capabilities.
+	// Both qm_keyst and qqmusic_key unlock account capabilities while HistoryTop remains unsupported.
 	for _, cookie := range []string{"uin=12345; qm_keyst=abc", "uin=12345; qqmusic_key=xyz"} {
 		pAuth := New(WithCookie(cookie))
 		authInfo, err := provider.Inspect(ctx, pAuth)
 		if err != nil {
 			t.Fatalf("Inspect(%q) failed: %v", cookie, err)
 		}
-		if authInfo.Capabilities[v1.PlaylistRead] != v1.Available || authInfo.Capabilities[v1.TrackRecommend] != v1.Available {
+		if authInfo.Capabilities[v1.PlaylistRead] != v1.Available || authInfo.Capabilities[v1.TrackRecommend] != v1.Available || authInfo.Capabilities[v1.HistoryRecent] != v1.Available {
 			t.Errorf("expected account capabilities available with %q, got %+v", cookie, authInfo.Capabilities)
+		}
+		if authInfo.Capabilities[v1.HistoryTop] != v1.Unsupported {
+			t.Errorf("HistoryTop with session = %q, want unsupported", authInfo.Capabilities[v1.HistoryTop])
 		}
 	}
 }
@@ -206,20 +213,70 @@ func TestQQCatalogRecommendAndCategories(t *testing.T) {
 				},
 			})
 		},
-		"music.recommend.TrackRecommendSvr.get_daily_recommend": func(w http.ResponseWriter, _ *http.Request, reqKey string, _ map[string]any) {
+		"music.recommend.RecommendFeed.get_recommend_feed": func(w http.ResponseWriter, _ *http.Request, reqKey string, _ map[string]any) {
 			writeMusicuData(t, w, reqKey, map[string]any{
-				"v_track": []map[string]any{
+				"v_shelf": []map[string]any{
 					{
-						"mid":      "004Z8Ihr0JIu5s",
-						"name":     "七里香",
-						"interval": 299,
-						"singer":   []map[string]any{{"mid": "0025NhlN2yWrP4", "name": "周杰伦"}},
-						"reason":   "daily radar pick",
+						"v_niche": []map[string]any{
+							{
+								"v_card": []map[string]any{
+									{"id": 9817750395, "subtype": 510, "title": "每日30首"},
+								},
+							},
+						},
 					},
 				},
 			})
 		},
-		"music.srfDissInfo.aiDissInfo.uniform_get_Dissinfo": func(w http.ResponseWriter, _ *http.Request, reqKey string, _ map[string]any) {
+		"music.recommend.TrackRelationServer.GetSimilarSongs": func(w http.ResponseWriter, _ *http.Request, reqKey string, param map[string]any) {
+			if param["songid"] != float64(97773) {
+				t.Errorf("unexpected songid in GetSimilarSongs: %#v", param["songid"])
+			}
+			writeMusicuData(t, w, reqKey, map[string]any{
+				"vecSong": []map[string]any{
+					{
+						"track": map[string]any{
+							"mid":      "004Z8Ihr0JIu5s",
+							"name":     "七里香",
+							"interval": 299,
+							"singer":   []map[string]any{{"mid": "0025NhlN2yWrP4", "name": "周杰伦"}},
+						},
+					},
+				},
+			})
+		},
+		"music.musicasset.PlayRecentlyRead.GetPlayRecentlyInfo": func(w http.ResponseWriter, _ *http.Request, reqKey string, _ map[string]any) {
+			writeMusicuData(t, w, reqKey, map[string]any{
+				"data": map[string]any{
+					"songList": []map[string]any{
+						{
+							"lastTime": 1700000000,
+							"track": map[string]any{
+								"mid":      "0039MnYb0qxYhV",
+								"name":     "晴天",
+								"interval": 269,
+								"singer":   []map[string]any{{"mid": "0025NhlN2yWrP4", "name": "周杰伦"}},
+							},
+						},
+					},
+				},
+			})
+		},
+		"music.srfDissInfo.aiDissInfo.uniform_get_Dissinfo": func(w http.ResponseWriter, _ *http.Request, reqKey string, param map[string]any) {
+			if param["disstid"] == float64(9817750395) {
+				writeMusicuData(t, w, reqKey, map[string]any{
+					"total_song_num": 1,
+					"songlist": []map[string]any{
+						{
+							"mid":      "004Z8Ihr0JIu5s",
+							"name":     "七里香",
+							"interval": 299,
+							"singer":   []map[string]any{{"mid": "0025NhlN2yWrP4", "name": "周杰伦"}},
+						},
+					},
+				})
+				return
+			}
 			writeMusicuData(t, w, reqKey, map[string]any{
 				"total_song_num": 1,
 				"songlist": []map[string]any{
@@ -242,7 +299,7 @@ func TestQQCatalogRecommendAndCategories(t *testing.T) {
 							"categoryGroupName": "语种",
 							"items": []map[string]any{
 								{"categoryId": 165, "categoryName": "国语"},
-								{"categoryId": 167, "categoryName": "英语"},
+								{"categoryId": 167, "categoryName": "R&#38;B"},
 							},
 						},
 					},
@@ -290,13 +347,31 @@ func TestQQCatalogRecommendAndCategories(t *testing.T) {
 		}
 	}
 
+	related, err := p.Related(ctx, "qq:track:0039MnYb0qxYhV", false, v1.PageRequest{Limit: 5})
+	if err != nil || len(related.Items) != 1 || related.Items[0].Track.ID != "qq:track:004Z8Ihr0JIu5s" {
+		t.Fatalf("Related failed: %+v err=%v", related, err)
+	}
+
 	recs, err := p.Recommend(ctx, v1.PageRequest{Limit: 10})
-	if err != nil || len(recs.Items) != 1 || recs.Items[0].Track.ID != "qq:track:004Z8Ihr0JIu5s" || recs.Items[0].Reason != "daily radar pick" {
+	if err != nil || len(recs.Items) != 1 || recs.Items[0].Track.ID != "qq:track:004Z8Ihr0JIu5s" || recs.Items[0].Reason != "qq.daily_recommend" {
 		t.Fatalf("Recommend failed: %+v err=%v", recs, err)
 	}
 
-	cats, err := p.ListCategories(ctx, v1.PageRequest{Limit: 1})
-	if err != nil || len(cats.Items) != 1 || cats.Items[0].ID != "qq:category:165" || cats.NextCursor == nil {
+	recent, err := p.Recent(ctx, v1.HistoryWindow{}, v1.PageRequest{Limit: 5})
+	if err != nil || len(recent.Items) != 1 || recent.Items[0].Track.ID != "qq:track:0039MnYb0qxYhV" || recent.Items[0].PlayedAt == "" {
+		t.Fatalf("Recent failed: %+v err=%v", recent, err)
+	}
+	if _, err := p.Top(ctx, v1.HistoryWindow{}, v1.PageRequest{Limit: 5}); err == nil {
+		t.Fatalf("expected UNSUPPORTED for Top")
+	} else {
+		var vErr *v1.Error
+		if !errors.As(err, &vErr) || vErr.Code != v1.UnsupportedCode {
+			t.Fatalf("expected UNSUPPORTED for Top, got %v", err)
+		}
+	}
+
+	cats, err := p.ListCategories(ctx, v1.PageRequest{Limit: 2})
+	if err != nil || len(cats.Items) != 2 || cats.Items[0].ID != "qq:category:165" || cats.Items[1].Name != "R&B" {
 		t.Fatalf("ListCategories failed: %+v err=%v", cats, err)
 	}
 
@@ -323,6 +398,19 @@ func TestQQAuthStatusBeginAndPoll(t *testing.T) {
 
 	pollStep := 0
 	srv := newMockQQServer(t, musicuDispatch{
+		"music.login.LoginServer.Login": func(w http.ResponseWriter, r *http.Request, reqKey string, param map[string]any) {
+			if param["code"] != "wx-auth-code-123" {
+				t.Errorf("unexpected wx code in Login exchange: %#v", param)
+			}
+			if !strings.Contains(r.Header.Get("Cookie"), "login_type=2") {
+				t.Errorf("missing login_type=2 cookie: %q", r.Header.Get("Cookie"))
+			}
+			writeMusicuData(t, w, reqKey, map[string]any{
+				"musicid":  123456,
+				"musickey": "fresh-keyst-token",
+				"openid":   "wx-open-id",
+			})
+		},
 		"music.UserInfo.UserInfoServer.GetUserInfo": func(w http.ResponseWriter, _ *http.Request, reqKey string, _ map[string]any) {
 			writeMusicuData(t, w, reqKey, map[string]any{
 				"uin":      "123456",
@@ -330,27 +418,24 @@ func TestQQAuthStatusBeginAndPoll(t *testing.T) {
 			})
 		},
 	}, map[string]func(http.ResponseWriter, *http.Request){
-		"/ptqrshow": func(w http.ResponseWriter, _ *http.Request) {
-			http.SetCookie(w, &http.Cookie{Name: "qrsig", Value: "test-qrsig-value"})
-			w.Header().Set("Content-Type", "image/png")
-			_, _ = w.Write([]byte("fake-png"))
+		"/connect/qrconnect": func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<img src="/connect/qrcode/test-wx-uuid-01" />`))
 		},
-		"/ptqrlogin": func(w http.ResponseWriter, r *http.Request) {
-			if !strings.Contains(r.Header.Get("Cookie"), "qrsig=test-qrsig-value") {
-				t.Errorf("missing qrsig cookie in ptqrlogin: %q", r.Header.Get("Cookie"))
+		"/connect/l/qrconnect": func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("uuid") != "test-wx-uuid-01" {
+				t.Errorf("unexpected uuid in poll: %q", r.URL.Query().Get("uuid"))
 			}
 			pollStep++
 			switch pollStep {
 			case 1:
-				_, _ = w.Write([]byte("ptuiCB('66','0','','0','QR code valid', '')"))
+				_, _ = w.Write([]byte("window.wx_errcode=408;window.wx_code='';"))
 			case 2:
-				_, _ = w.Write([]byte("ptuiCB('67','0','','0','QR code scanned', '')"))
+				_, _ = w.Write([]byte("window.wx_errcode=404;window.wx_code='';"))
 			case 3:
-				_, _ = w.Write([]byte("ptuiCB('65','0','','0','QR code expired', '')"))
+				_, _ = w.Write([]byte("window.wx_errcode=402;window.wx_code='';"))
 			default:
-				http.SetCookie(w, &http.Cookie{Name: "uin", Value: "o123456"})
-				http.SetCookie(w, &http.Cookie{Name: "qm_keyst", Value: "fresh-keyst-token"})
-				_, _ = w.Write([]byte("ptuiCB('0','0','https://ptlogin2.graph.qq.com/check_sig','0','Login success', 'AkiQQ')"))
+				_, _ = w.Write([]byte("window.wx_errcode=405;window.wx_code='wx-auth-code-123';"))
 			}
 		},
 	})
@@ -365,7 +450,7 @@ func TestQQAuthStatusBeginAndPoll(t *testing.T) {
 	}
 
 	start, err := p.Begin(ctx)
-	if err != nil || start.Method != "qr" || start.Key != "test-qrsig-value" || !strings.Contains(start.HandoffURL, "/ptqrshow?") {
+	if err != nil || start.Method != "wechat_qr" || start.Key != "test-wx-uuid-01" || !strings.HasSuffix(start.HandoffURL, "/connect/qrcode/test-wx-uuid-01") {
 		t.Fatalf("Begin failed: %+v err=%v", start, err)
 	}
 
@@ -381,7 +466,7 @@ func TestQQAuthStatusBeginAndPoll(t *testing.T) {
 		t.Fatalf("Poll(authorized) failed: %+v err=%v", authRes, err)
 	}
 	saved, err := session.Load(ProviderID)
-	if err != nil || !strings.Contains(saved, "qm_keyst=fresh-keyst-token") {
+	if err != nil || !strings.Contains(saved, "qm_keyst=fresh-keyst-token") || !strings.Contains(saved, "uin=123456") {
 		t.Fatalf("expected saved session cookie, got %q err=%v", saved, err)
 	}
 

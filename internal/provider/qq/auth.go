@@ -2,10 +2,12 @@ package qq
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,11 +18,18 @@ import (
 )
 
 const (
-	qqQRAppID   = "716027609"
-	qqQRDaid    = "383"
-	qqQR3rdAid  = "100497308"
-	qqQRJumpURL = "https://graph.qq.com/oauth2.0/login_jump"
-	qqQRReferer = "https://xui.ptlogin2.qq.com/"
+	qqWXAppID       = "wx48db31d50e334801"
+	qqWXRedirectURI = "https://y.qq.com/portal/wx_redirect.html?login_type=2&surl=https://y.qq.com/"
+)
+
+var (
+	wxUUIDPatterns = []*regexp.Regexp{
+		regexp.MustCompile(`connect/l/qrconnect\?uuid=([A-Za-z0-9_-]+)`),
+		regexp.MustCompile(`window\.QRLogin\.uuid\s*=\s*"([^"]+)"`),
+		regexp.MustCompile(`/connect/qrcode/([A-Za-z0-9_-]+)`),
+	}
+	wxErrCodeRe = regexp.MustCompile(`wx_errcode\s*=\s*'?([0-9]+)'?`)
+	wxCodeRe    = regexp.MustCompile(`wx_code\s*=\s*["']([^"']*)["']`)
 )
 
 func (p *Provider) Status(ctx context.Context) (v1.AuthState, error) {
@@ -29,7 +38,7 @@ func (p *Provider) Status(ctx context.Context) (v1.AuthState, error) {
 			Provider:    ProviderID,
 			Status:      v1.RequiresAuth,
 			Method:      "qr_or_cookie",
-			Description: "set MUSIC_CLI_QQ_COOKIE or run platform auth begin for QR handoff",
+			Description: "set MUSIC_CLI_QQ_COOKIE or run platform auth begin for WeChat QR handoff",
 		}, nil
 	}
 
@@ -38,13 +47,23 @@ func (p *Provider) Status(ctx context.Context) (v1.AuthState, error) {
 		Nickname string `json:"nickname"`
 	}
 	if err := p.callMusicu(ctx, "req_user", "music.UserInfo.UserInfoServer", "GetUserInfo", map[string]any{}, &resp); err != nil {
+		// Fall back to cookie-based UIN verification if GetUserInfo is unavailable for WeChat logins.
+		if uin := cookieUIN(p.cookie); uin != "" {
+			p.cacheUIN(uin)
+			return v1.AuthState{
+				Provider:    ProviderID,
+				Status:      v1.Available,
+				Method:      "cookie",
+				Description: fmt.Sprintf("signed in (uin:%s)", uin),
+			}, nil
+		}
 		return v1.AuthState{}, err
 	}
 	uin := strings.TrimSpace(resp.UIN)
 	if uin == "" {
 		uin = cookieUIN(p.cookie)
 	}
-	if uin == "" || (resp.UIN == "" && resp.Nickname == "") {
+	if uin == "" {
 		return v1.AuthState{
 			Provider:    ProviderID,
 			Status:      v1.RequiresAuth,
@@ -65,189 +84,234 @@ func (p *Provider) Status(ctx context.Context) (v1.AuthState, error) {
 	}, nil
 }
 
+// Begin starts a QQ Music WeChat QR login session and returns the scannable QR image URL.
 func (p *Provider) Begin(ctx context.Context) (v1.AuthorizationStart, error) {
+	state := fmt.Sprintf("music-cli-%d", time.Now().UnixNano())
 	params := url.Values{}
-	params.Set("appid", qqQRAppID)
-	params.Set("e", "2")
-	params.Set("l", "M")
-	params.Set("s", "3")
-	params.Set("d", "72")
-	params.Set("v", "4")
-	params.Set("t", fmt.Sprintf("0.%d", time.Now().UnixNano()))
-	params.Set("daid", qqQRDaid)
-	params.Set("pt_3rd_aid", qqQR3rdAid)
+	params.Set("appid", qqWXAppID)
+	params.Set("redirect_uri", qqWXRedirectURI)
+	params.Set("response_type", "code")
+	params.Set("scope", "snsapi_login")
+	params.Set("state", state)
+	params.Set("href", "https://y.qq.com/mediastyle/music_v17/src/css/popup_wechat.css#wechat_redirect")
 
-	endpoint := strings.TrimRight(p.qrBaseURL, "/") + "/ptqrshow?" + params.Encode()
+	endpoint := strings.TrimRight(p.qrBaseURL, "/") + "/connect/qrconnect?" + params.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return v1.AuthorizationStart{}, &v1.Error{Code: v1.InternalCode, Message: err.Error(), Details: map[string]any{"provider": ProviderID}}
 	}
-	req.Header.Set("Referer", qqQRReferer)
+	req.Header.Set("Referer", defaultReferer)
 	req.Header.Set("User-Agent", defaultUserAgent)
 
 	resp, err := p.httpClient.Do(req)
 	if err != nil {
-		return v1.AuthorizationStart{}, &v1.Error{Code: v1.UpstreamCode, Message: fmt.Sprintf("qq qr request failed: %v", err), Details: map[string]any{"provider": ProviderID}}
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
-
-	if resp.StatusCode >= 400 {
-		return v1.AuthorizationStart{}, &v1.Error{Code: v1.UpstreamCode, Message: fmt.Sprintf("qq qr returned HTTP %d", resp.StatusCode), Details: map[string]any{"provider": ProviderID}}
-	}
-
-	var qrsig string
-	for _, c := range resp.Cookies() {
-		if c.Name == "qrsig" && c.Value != "" {
-			qrsig = c.Value
-			break
-		}
-	}
-	if qrsig == "" {
-		return v1.AuthorizationStart{}, &v1.Error{Code: v1.UpstreamCode, Message: "missing qrsig cookie from qq ptqrshow", Details: map[string]any{"provider": ProviderID}}
-	}
-
-	return v1.AuthorizationStart{
-		Provider:   ProviderID,
-		Method:     "qr",
-		Key:        qrsig,
-		HandoffURL: endpoint,
-	}, nil
-}
-
-func (p *Provider) Poll(ctx context.Context, key string) (v1.AuthPollResult, error) {
-	qrsig := strings.TrimSpace(key)
-	if qrsig == "" {
-		return v1.AuthPollResult{}, &v1.Error{Code: v1.InvalidArgumentCode, Message: "qr poll key is required", Details: map[string]any{"provider": ProviderID}}
-	}
-
-	params := url.Values{}
-	params.Set("u1", qqQRJumpURL)
-	params.Set("ptqrtoken", strconv.FormatInt(hashQRSig(qrsig), 10))
-	params.Set("ptredirect", "0")
-	params.Set("h", "1")
-	params.Set("t", "1")
-	params.Set("g", "1")
-	params.Set("from_ui", "1")
-	params.Set("ptlang", "2052")
-	params.Set("action", fmt.Sprintf("0-0-%d", time.Now().UnixMilli()))
-	params.Set("js_ver", "20102616")
-	params.Set("js_type", "1")
-	params.Set("pt_uistyle", "40")
-	params.Set("aid", qqQRAppID)
-	params.Set("daid", qqQRDaid)
-
-	endpoint := strings.TrimRight(p.qrBaseURL, "/") + "/ptqrlogin?" + params.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return v1.AuthPollResult{}, &v1.Error{Code: v1.InternalCode, Message: err.Error(), Details: map[string]any{"provider": ProviderID}}
-	}
-	req.Header.Set("Referer", qqQRReferer)
-	req.Header.Set("User-Agent", defaultUserAgent)
-	req.Header.Set("Cookie", "qrsig="+qrsig)
-
-	resp, err := p.httpClient.Do(req)
-	if err != nil {
-		return v1.AuthPollResult{}, &v1.Error{Code: v1.UpstreamCode, Message: fmt.Sprintf("qq qr poll failed: %v", err), Details: map[string]any{"provider": ProviderID}}
+		return v1.AuthorizationStart{}, &v1.Error{Code: v1.UpstreamCode, Message: fmt.Sprintf("qq wx qr connect failed: %v", err), Details: map[string]any{"provider": ProviderID}}
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return v1.AuthPollResult{}, &v1.Error{Code: v1.UpstreamCode, Message: "failed to read qq qr poll response", Details: map[string]any{"provider": ProviderID}}
+		return v1.AuthorizationStart{}, &v1.Error{Code: v1.UpstreamCode, Message: "failed to read qq wx qr response", Details: map[string]any{"provider": ProviderID}}
 	}
 	if resp.StatusCode >= 400 {
-		return v1.AuthPollResult{}, &v1.Error{Code: v1.UpstreamCode, Message: fmt.Sprintf("qq qr poll returned HTTP %d", resp.StatusCode), Details: map[string]any{"provider": ProviderID}}
+		return v1.AuthorizationStart{}, &v1.Error{Code: v1.UpstreamCode, Message: fmt.Sprintf("qq wx qr returned HTTP %d", resp.StatusCode), Details: map[string]any{"provider": ProviderID}}
 	}
 
-	args, ok := parsePTUICB(string(body))
-	if !ok || len(args) < 5 {
-		return v1.AuthPollResult{}, &v1.Error{Code: v1.UpstreamCode, Message: "unexpected qq ptqrlogin response", Details: map[string]any{"provider": ProviderID}}
+	uuid := parseWXQRUUID(string(body))
+	if uuid == "" {
+		return v1.AuthorizationStart{}, &v1.Error{Code: v1.UpstreamCode, Message: "missing uuid in qq wechat qrconnect response", Details: map[string]any{"provider": ProviderID}}
 	}
 
-	code := args[0]
-	msg := args[4]
-	switch code {
-	case "66":
-		return v1.AuthPollResult{Provider: ProviderID, State: "pending", Authorized: false, Description: msg}, nil
-	case "67":
-		return v1.AuthPollResult{Provider: ProviderID, State: "scanned", Authorized: false, Description: msg}, nil
-	case "65":
-		return v1.AuthPollResult{Provider: ProviderID, State: "expired", Authorized: false, Description: msg}, nil
-	case "0":
-		cookieStr := mergeSetCookies(resp.Cookies(), p.cookie)
-		if cookieStr != "" {
-			p.cookie = cookieStr
-			if err := session.Save(ProviderID, cookieStr); err != nil {
-				return v1.AuthPollResult{}, &v1.Error{Code: v1.InternalCode, Message: fmt.Sprintf("authorized but failed to save session: %v", err), Details: map[string]any{"provider": ProviderID}}
-			}
+	return v1.AuthorizationStart{
+		Provider:   ProviderID,
+		Method:     "wechat_qr",
+		Key:        uuid,
+		HandoffURL: strings.TrimRight(p.qrBaseURL, "/") + "/connect/qrcode/" + url.PathEscape(uuid),
+	}, nil
+}
+
+// Poll checks the WeChat QR login status and exchanges the auth code for QQ Music cookies.
+func (p *Provider) Poll(ctx context.Context, key string) (v1.AuthPollResult, error) {
+	uuid := strings.TrimSpace(key)
+	if uuid == "" {
+		return v1.AuthPollResult{}, &v1.Error{Code: v1.InvalidArgumentCode, Message: "qr poll key is required", Details: map[string]any{"provider": ProviderID}}
+	}
+
+	params := url.Values{}
+	params.Set("uuid", uuid)
+	params.Set("_", strconv.FormatInt(time.Now().UnixMilli(), 10))
+	endpoint := strings.TrimRight(p.wxPollBaseURL, "/") + "/connect/l/qrconnect?" + params.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return v1.AuthPollResult{}, &v1.Error{Code: v1.InternalCode, Message: err.Error(), Details: map[string]any{"provider": ProviderID}}
+	}
+	req.Header.Set("Referer", strings.TrimRight(p.qrBaseURL, "/")+"/connect/qrconnect")
+	req.Header.Set("User-Agent", defaultUserAgent)
+
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		return v1.AuthPollResult{}, &v1.Error{Code: v1.UpstreamCode, Message: fmt.Sprintf("qq wx qr poll failed: %v", err), Details: map[string]any{"provider": ProviderID}}
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return v1.AuthPollResult{}, &v1.Error{Code: v1.UpstreamCode, Message: "failed to read qq wx qr poll response", Details: map[string]any{"provider": ProviderID}}
+	}
+	if resp.StatusCode >= 400 {
+		return v1.AuthPollResult{}, &v1.Error{Code: v1.UpstreamCode, Message: fmt.Sprintf("qq wx qr poll returned HTTP %d", resp.StatusCode), Details: map[string]any{"provider": ProviderID}}
+	}
+
+	errCode, wxCode := parseWXQRCheck(string(body))
+	switch errCode {
+	case "408":
+		return v1.AuthPollResult{Provider: ProviderID, State: "pending", Authorized: false, Description: "waiting for WeChat scan"}, nil
+	case "404":
+		return v1.AuthPollResult{Provider: ProviderID, State: "scanned", Authorized: false, Description: "scanned; waiting for confirmation in WeChat"}, nil
+	case "402", "403", "500":
+		return v1.AuthPollResult{Provider: ProviderID, State: "expired", Authorized: false, Description: "qr code expired or canceled"}, nil
+	case "405":
+		if wxCode == "" {
+			return v1.AuthPollResult{}, &v1.Error{Code: v1.UpstreamCode, Message: "wechat auth code missing", Details: map[string]any{"provider": ProviderID}}
+		}
+		cookieStr, err := p.exchangeWXCode(ctx, wxCode)
+		if err != nil {
+			return v1.AuthPollResult{}, err
+		}
+		p.cookie = cookieStr
+		if err := session.Save(ProviderID, cookieStr); err != nil {
+			return v1.AuthPollResult{}, &v1.Error{Code: v1.InternalCode, Message: fmt.Sprintf("authorized but failed to save session: %v", err), Details: map[string]any{"provider": ProviderID}}
 		}
 		return v1.AuthPollResult{Provider: ProviderID, State: "authorized", Authorized: true, Description: "session saved locally"}, nil
 	default:
-		return v1.AuthPollResult{}, &v1.Error{Code: v1.UpstreamCode, Message: msg, Details: map[string]any{"provider": ProviderID, "ptlogin_code": code}}
+		return v1.AuthPollResult{}, &v1.Error{Code: v1.UpstreamCode, Message: fmt.Sprintf("unexpected wechat qr status %q", errCode), Details: map[string]any{"provider": ProviderID, "wx_errcode": errCode}}
 	}
 }
 
-// hashQRSig computes QQ ptlogin2's ptqrtoken hash from qrsig.
-func hashQRSig(qrsig string) int64 {
-	var e int64
-	for i := 0; i < len(qrsig); i++ {
-		e += (e << 5) + int64(qrsig[i])
+func (p *Provider) exchangeWXCode(ctx context.Context, wxCode string) (string, error) {
+	payload, err := json.Marshal(map[string]any{
+		"comm": map[string]any{
+			"tmeAppID":     "qqmusic",
+			"tmeLoginType": "1",
+			"g_tk":         5381,
+			"platform":     "yqq",
+			"ct":           24,
+			"cv":           0,
+		},
+		"req": map[string]any{
+			"module": "music.login.LoginServer",
+			"method": "Login",
+			"param": map[string]string{
+				"strAppid": qqWXAppID,
+				"code":     wxCode,
+			},
+		},
+	})
+	if err != nil {
+		return "", &v1.Error{Code: v1.InternalCode, Message: err.Error(), Details: map[string]any{"provider": ProviderID}}
 	}
-	return e & 0x7fffffff
-}
 
-// parsePTUICB extracts single-quoted string arguments from ptuiCB('a','b',...).
-func parsePTUICB(body string) ([]string, bool) {
-	start := strings.Index(body, "ptuiCB(")
-	if start < 0 {
-		return nil, false
+	endpoint := strings.TrimRight(p.musicuBaseURL, "/") + "/cgi-bin/musicu.fcg"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(string(payload)))
+	if err != nil {
+		return "", &v1.Error{Code: v1.InternalCode, Message: err.Error(), Details: map[string]any{"provider": ProviderID}}
 	}
-	rest := body[start+len("ptuiCB("):]
-	end := strings.LastIndex(rest, ")")
-	if end < 0 {
-		return nil, false
-	}
-	inner := rest[:end]
+	req.Header.Set("User-Agent", defaultUserAgent)
+	req.Header.Set("Referer", qqWXRedirectURI)
+	req.Header.Set("Origin", "https://y.qq.com")
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Cookie", "login_type=2")
 
-	var args []string
-	var cur strings.Builder
-	inQuote := false
-	for i := 0; i < len(inner); i++ {
-		ch := inner[i]
-		if ch == '\'' {
-			if inQuote {
-				args = append(args, cur.String())
-				cur.Reset()
-				inQuote = false
-			} else {
-				inQuote = true
-			}
-			continue
-		}
-		if inQuote {
-			cur.WriteByte(ch)
-		}
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		return "", &v1.Error{Code: v1.UpstreamCode, Message: fmt.Sprintf("qq login exchange failed: %v", err), Details: map[string]any{"provider": ProviderID}}
 	}
-	return args, len(args) > 0
-}
+	defer resp.Body.Close()
 
-func mergeSetCookies(cookies []*http.Cookie, existing string) string {
-	vals := map[string]string{}
-	for _, part := range strings.Split(existing, ";") {
-		k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
-		if ok && strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
-			vals[strings.TrimSpace(k)] = strings.TrimSpace(v)
-		}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return "", &v1.Error{Code: v1.UpstreamCode, Message: "failed to read qq login exchange response", Details: map[string]any{"provider": ProviderID}}
 	}
-	for _, c := range cookies {
+	if resp.StatusCode >= 400 {
+		return "", &v1.Error{Code: v1.UpstreamCode, Message: fmt.Sprintf("qq login exchange returned HTTP %d", resp.StatusCode), Details: map[string]any{"provider": ProviderID}}
+	}
+
+	var parsed struct {
+		Code int `json:"code"`
+		Req  struct {
+			Code int            `json:"code"`
+			Data map[string]any `json:"data"`
+		} `json:"req"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return "", &v1.Error{Code: v1.UpstreamCode, Message: "invalid json from qq login exchange", Details: map[string]any{"provider": ProviderID}}
+	}
+	if parsed.Code != 0 || parsed.Req.Code != 0 {
+		return "", &v1.Error{Code: v1.UpstreamCode, Message: fmt.Sprintf("qq login exchange error: code=%d req_code=%d", parsed.Code, parsed.Req.Code), Details: map[string]any{"provider": ProviderID}}
+	}
+
+	vals := map[string]string{"login_type": "2"}
+	for _, c := range resp.Cookies() {
 		if c.Name != "" && c.Value != "" {
 			vals[c.Name] = c.Value
 		}
 	}
-	if len(vals) == 0 {
+	pick := func(keys ...string) string {
+		for _, k := range keys {
+			switch v := parsed.Req.Data[k].(type) {
+			case string:
+				if strings.TrimSpace(v) != "" {
+					return strings.TrimSpace(v)
+				}
+			case float64:
+				if v > 0 {
+					return strconv.FormatInt(int64(v), 10)
+				}
+			}
+		}
 		return ""
 	}
+	if id := pick("musicid", "musicId", "userid", "user_id", "uin"); id != "" {
+		vals["uin"] = id
+		vals["wxuin"] = id
+		vals["musicid"] = id
+		vals["qqmusic_uin"] = id
+	}
+	if key := pick("musickey", "music_key", "qqmusic_key", "qm_keyst", "strMusicKey"); key != "" {
+		vals["musickey"] = key
+		vals["qqmusic_key"] = key
+		vals["qm_keyst"] = key
+	}
+	if openid := pick("openid", "openId", "wxopenid", "strOpenid"); openid != "" {
+		vals["wxopenid"] = openid
+	}
+	if vals["qm_keyst"] == "" && vals["qqmusic_key"] == "" {
+		return "", &v1.Error{Code: v1.UpstreamCode, Message: "qq login exchange did not return musickey", Details: map[string]any{"provider": ProviderID}}
+	}
+	return joinCookieMap(vals), nil
+}
+
+func parseWXQRUUID(raw string) string {
+	for _, re := range wxUUIDPatterns {
+		if m := re.FindStringSubmatch(raw); len(m) > 1 && strings.TrimSpace(m[1]) != "" {
+			return strings.TrimSpace(m[1])
+		}
+	}
+	return ""
+}
+
+func parseWXQRCheck(raw string) (code, wxCode string) {
+	if m := wxErrCodeRe.FindStringSubmatch(raw); len(m) > 1 {
+		code = strings.TrimSpace(m[1])
+	}
+	if m := wxCodeRe.FindStringSubmatch(raw); len(m) > 1 {
+		wxCode = strings.TrimSpace(m[1])
+	}
+	return code, wxCode
+}
+
+func joinCookieMap(vals map[string]string) string {
 	keys := make([]string, 0, len(vals))
 	for k := range vals {
 		keys = append(keys, k)
@@ -262,10 +326,10 @@ func mergeSetCookies(cookies []*http.Cookie, existing string) string {
 
 func (p *Provider) requireUIN(ctx context.Context) (string, error) {
 	p.uidMu.Lock()
-	if p.uidSet {
-		uid := p.uidVal
+	if p.uidSet && p.uidVal != "" {
+		uin := p.uidVal
 		p.uidMu.Unlock()
-		return uid, nil
+		return uin, nil
 	}
 	p.uidMu.Unlock()
 
@@ -276,7 +340,6 @@ func (p *Provider) requireUIN(ctx context.Context) (string, error) {
 		p.cacheUIN(uin)
 		return uin, nil
 	}
-
 	var resp struct {
 		UIN string `json:"uin"`
 	}

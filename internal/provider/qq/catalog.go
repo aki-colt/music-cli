@@ -2,6 +2,7 @@ package qq
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -206,6 +207,61 @@ func (p *Provider) Track(ctx context.Context, id v1.ID) (v1.TrackDetails, error)
 	}, nil
 }
 
+func (p *Provider) Related(ctx context.Context, seedID v1.ID, _ bool, page v1.PageRequest) (v1.Page[v1.Candidate], error) {
+	_, native, err := v1.ParseID(string(seedID), v1.TrackKind)
+	if err != nil {
+		return v1.Page[v1.Candidate]{}, &v1.Error{Code: v1.InvalidIDCode, Message: err.Error()}
+	}
+	offset, err := parseOffsetCursor(page.Cursor)
+	if err != nil {
+		return v1.Page[v1.Candidate]{}, err
+	}
+	limit := page.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+
+	songID, err := strconv.ParseInt(native, 10, 64)
+	if err != nil || songID <= 0 {
+		var detail struct {
+			TrackInfo qqSong `json:"track_info"`
+		}
+		if err := p.callMusicu(ctx, "req_detail", "music.pf_song_detail_svr", "get_song_detail_yqq", map[string]any{
+			"song_mid": native,
+		}, &detail); err != nil {
+			return v1.Page[v1.Candidate]{}, err
+		}
+		songID = detail.TrackInfo.ID
+		if songID <= 0 {
+			return v1.Page[v1.Candidate]{}, &v1.Error{Code: v1.NotFoundCode, Message: "track not found", Details: map[string]any{"track_id": seedID}}
+		}
+	}
+
+	var resp struct {
+		VecSong []struct {
+			Track qqSong `json:"track"`
+		} `json:"vecSong"`
+	}
+	if err := p.callMusicu(ctx, "req_similar", "music.recommend.TrackRelationServer", "GetSimilarSongs", map[string]any{
+		"songid": songID,
+	}, &resp); err != nil {
+		return v1.Page[v1.Candidate]{}, err
+	}
+
+	items := make([]v1.Candidate, 0, len(resp.VecSong))
+	for _, entry := range resp.VecSong {
+		if entry.Track.nativeID() == "" {
+			continue
+		}
+		items = append(items, v1.Candidate{
+			Track:             entry.Track.toTrack(),
+			MatchedCategories: []v1.Category{},
+			Reason:            "qq.similar_songs",
+		})
+	}
+	return slicePage(items, offset, limit), nil
+}
+
 func (p *Provider) Recommend(ctx context.Context, page v1.PageRequest) (v1.Page[v1.Candidate], error) {
 	if _, err := p.requireUIN(ctx); err != nil {
 		return v1.Page[v1.Candidate]{}, err
@@ -219,31 +275,99 @@ func (p *Provider) Recommend(ctx context.Context, page v1.PageRequest) (v1.Page[
 		limit = 20
 	}
 
-	var resp struct {
-		Tracks []struct {
-			qqSong
-			Reason string `json:"reason"`
-		} `json:"v_track"`
+	var feed struct {
+		Shelves []struct {
+			Niches []struct {
+				Cards []struct {
+					ID      json.RawMessage `json:"id"`
+					Subtype int             `json:"subtype"`
+					Title   string          `json:"title"`
+				} `json:"v_card"`
+			} `json:"v_niche"`
+		} `json:"v_shelf"`
 	}
-	if err := p.callMusicu(ctx, "req_rec", "music.recommend.TrackRecommendSvr", "get_daily_recommend", map[string]any{
-		"num": limit,
-	}, &resp); err != nil {
+	if err := p.callMusicu(ctx, "req_feed", "music.recommend.RecommendFeed", "get_recommend_feed", map[string]any{
+		"direction": 0,
+		"page":      1,
+		"v_cache":   []any{},
+		"v_uniq":    []any{},
+		"s_num":     0,
+	}, &feed); err != nil {
 		return v1.Page[v1.Candidate]{}, err
 	}
 
-	items := make([]v1.Candidate, 0, len(resp.Tracks))
-	for _, s := range resp.Tracks {
-		reason := s.Reason
-		if reason == "" {
-			reason = "qq.daily_recommend"
+	var dailyID int64
+	var fallbackID int64
+	for _, sh := range feed.Shelves {
+		for _, ni := range sh.Niches {
+			for _, card := range ni.Cards {
+				id := parseJSONInt64(card.ID)
+				if id <= 0 {
+					continue
+				}
+				if card.Subtype == 510 {
+					dailyID = id
+					break
+				}
+				if fallbackID == 0 {
+					fallbackID = id
+				}
+			}
+			if dailyID > 0 {
+				break
+			}
 		}
+		if dailyID > 0 {
+			break
+		}
+	}
+	if dailyID == 0 {
+		dailyID = fallbackID
+	}
+	if dailyID == 0 {
+		return v1.NewPage[v1.Candidate](nil, nil), nil
+	}
+
+	var diss struct {
+		TotalSongNum int      `json:"total_song_num"`
+		SongList     []qqSong `json:"songlist"`
+	}
+	if err := p.callMusicu(ctx, "req_rec_diss", "music.srfDissInfo.aiDissInfo", "uniform_get_Dissinfo", map[string]any{
+		"disstid":      dailyID,
+		"song_begin":   offset,
+		"song_num":     limit,
+		"onlysonglist": 0,
+	}, &diss); err != nil {
+		return v1.Page[v1.Candidate]{}, err
+	}
+
+	items := make([]v1.Candidate, 0, len(diss.SongList))
+	for _, s := range diss.SongList {
 		items = append(items, v1.Candidate{
 			Track:             s.toTrack(),
 			MatchedCategories: []v1.Category{},
-			Reason:            reason,
+			Reason:            "qq.daily_recommend",
 		})
 	}
-	return slicePage(items, offset, limit), nil
+	if len(items) > limit {
+		items = items[:limit]
+	}
+	var next *string
+	if offset+len(items) < diss.TotalSongNum && len(items) > 0 {
+		token := strconv.Itoa(offset + len(items))
+		next = &token
+	}
+	return v1.NewPage(items, next), nil
+}
+
+func parseJSONInt64(raw json.RawMessage) int64 {
+	s := strings.TrimSpace(string(raw))
+	s = strings.Trim(s, `"`)
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return 0
+	}
+	return n
 }
 
 func parseOffsetCursor(cursor string) (int, error) {

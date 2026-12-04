@@ -25,12 +25,14 @@ var (
 	_ provider.CapabilityReporter = (*Provider)(nil)
 	_ provider.Catalog            = (*Provider)(nil)
 	_ provider.SearchCapable      = (*Provider)(nil)
+	_ provider.Discovery          = (*Provider)(nil)
 	_ provider.Recommender        = (*Provider)(nil)
 	_ provider.Categories         = (*Provider)(nil)
 	_ provider.Library            = (*Provider)(nil)
 	_ provider.LibraryWriter      = (*Provider)(nil)
 	_ provider.BatchLibraryWriter = (*Provider)(nil)
 	_ provider.PlaylistDeleter    = (*Provider)(nil)
+	_ provider.History            = (*Provider)(nil)
 	_ provider.Auth               = (*Provider)(nil)
 	_ provider.AuthPoller         = (*Provider)(nil)
 )
@@ -46,6 +48,7 @@ func WithBaseURL(baseURL string) Option {
 			p.musicuBaseURL = clean
 			p.cBaseURL = clean
 			p.qrBaseURL = clean
+			p.wxPollBaseURL = clean
 		}
 	}
 }
@@ -71,6 +74,7 @@ type Provider struct {
 	musicuBaseURL string
 	cBaseURL      string
 	qrBaseURL     string
+	wxPollBaseURL string
 	httpClient    *http.Client
 	cookie        string
 
@@ -85,6 +89,7 @@ func New(opts ...Option) *Provider {
 		musicuBaseURL: defaultMusicuBaseURL,
 		cBaseURL:      defaultCBaseURL,
 		qrBaseURL:     defaultQRBaseURL,
+		wxPollBaseURL: defaultWXPollBaseURL,
 		httpClient:    defaultHTTPClient(),
 	}
 	for _, opt := range opts {
@@ -118,7 +123,9 @@ func (p *Provider) hasSession() bool {
 // CapabilityStatus reports dynamic auth requirements for account-scoped features.
 func (p *Provider) CapabilityStatus(context.Context) (map[v1.Capability]v1.Status, error) {
 	if p.hasSession() {
-		return nil, nil
+		return map[v1.Capability]v1.Status{
+			v1.HistoryTop: v1.Unsupported,
+		}, nil
 	}
 	return map[v1.Capability]v1.Status{
 		v1.TrackRecommend: v1.RequiresAuth,
@@ -128,6 +135,8 @@ func (p *Provider) CapabilityStatus(context.Context) (map[v1.Capability]v1.Statu
 		v1.PlaylistDelete: v1.RequiresAuth,
 		v1.LikesRead:      v1.RequiresAuth,
 		v1.LikesWrite:     v1.RequiresAuth,
+		v1.HistoryRecent:  v1.RequiresAuth,
+		v1.HistoryTop:     v1.Unsupported,
 	}, nil
 }
 

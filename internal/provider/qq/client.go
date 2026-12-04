@@ -17,7 +17,8 @@ import (
 const (
 	defaultMusicuBaseURL = "https://u.y.qq.com"
 	defaultCBaseURL      = "https://c.y.qq.com"
-	defaultQRBaseURL     = "https://ssl.ptlogin2.qq.com"
+	defaultQRBaseURL     = "https://open.weixin.qq.com"
+	defaultWXPollBaseURL = "https://lp.open.weixin.qq.com"
 	defaultReferer       = "https://y.qq.com/"
 	defaultOrigin        = "https://y.qq.com"
 	defaultUserAgent     = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
@@ -46,13 +47,17 @@ func (p *Provider) callMusicu(ctx context.Context, reqKey, module, method string
 	if uin == "" {
 		uin = "0"
 	}
+	comm := map[string]any{
+		"ct":   24,
+		"cv":   4747474,
+		"uin":  uin,
+		"g_tk": computeGTK(p.cookie),
+	}
+	if authst := sessionAuthKey(p.cookie); authst != "" {
+		comm["authst"] = authst
+	}
 	bodyObj := map[string]any{
-		"comm": map[string]any{
-			"ct":   24,
-			"cv":   0,
-			"uin":  uin,
-			"g_tk": computeGTK(p.cookie),
-		},
+		"comm": comm,
 		reqKey: map[string]any{
 			"module": module,
 			"method": method,
@@ -224,12 +229,12 @@ func extractCookieValue(cookie, name string) string {
 }
 
 func cookieUIN(cookie string) string {
-	for _, key := range []string{"uin", "p_uin", "o_cookie", "wxuin"} {
+	for _, key := range []string{"uin", "musicid", "p_uin", "o_cookie", "wxuin", "qqmusic_uin"} {
 		val := extractCookieValue(cookie, key)
 		if val == "" {
 			continue
 		}
-		val = strings.TrimPrefix(val, "o")
+		val = strings.TrimLeft(val, "oO")
 		val = strings.TrimLeft(val, "0")
 		if val != "" {
 			return val
@@ -238,18 +243,18 @@ func cookieUIN(cookie string) string {
 	return ""
 }
 
+func sessionAuthKey(cookie string) string {
+	for _, k := range []string{"qqmusic_key", "qm_keyst", "p_skey", "skey"} {
+		if v := extractCookieValue(cookie, k); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 // computeGTK computes QQ Music's standard g_tk token from session key cookies.
 func computeGTK(cookie string) int64 {
-	key := extractCookieValue(cookie, "qqmusic_key")
-	if key == "" {
-		key = extractCookieValue(cookie, "qm_keyst")
-	}
-	if key == "" {
-		key = extractCookieValue(cookie, "p_skey")
-	}
-	if key == "" {
-		key = extractCookieValue(cookie, "skey")
-	}
+	key := sessionAuthKey(cookie)
 	var hash int64 = 5381
 	for i := 0; i < len(key); i++ {
 		hash += (hash << 5) + int64(key[i])
