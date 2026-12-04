@@ -1,20 +1,18 @@
-# Music CLI — OpenSpec 项目规范
+# Music CLI — OpenSpec Project Charter
 
-## 产品定位
-面向 AI Agent 的跨平台音乐 CLI。更轻、更快、无 GUI，不做音频下载，也不保存本地歌曲文件。直接连接用户正在使用的音乐平台，结合本地 SQLite 多维标签层，实现：
-1. **个性化音乐推荐**：基于平台真实数据与本地标签发现、推荐并直接收藏到平台。
-2. **平台歌单治理**：梳理上千首混杂歌单，按多维标签规划分拣方案，经 `--dry-run` 确认后直接在平台上整理并持续维护。
+## Product Positioning
+An Agent-first, lightweight, GUI-free cross-platform music CLI. It never downloads or stores audio files locally. Instead, it connects directly to the user's music platforms and pairs them with an open relational cognitive layer (`ent` ORM: local SQLite by default, with seamless PostgreSQL and MariaDB/MySQL support) to power:
+1. **Personalized Music Recommendation**: Combine real platform listening signals with multi-dimensional local tags to discover, recommend, and like/save tracks directly on the platform.
+2. **Large Playlist Governance**: Turn messy thousand-track playlists into clean, structured playlists via multi-dimensional tagging, `--dry-run` previews, and batch platform mutations.
 
-## 技术栈与约束
-- **语言**：Go 1.22+（核心尽量轻量，按需引入 SQLite 驱动，不引入重型框架或 GUI）
-- **输出契约**：`--json` 输出 v1 结构化 JSON（成功写 stdout，失败写 stderr），严格遵守既有错误码与退出码约定
-- **安全边界**：写入类操作必须支持 `--dry-run` 且幂等；名称不作为操作键，统一使用带命名空间的精确 ID（如 `netease:track:123`）
+## Technical Constraints
+- **Language & Architecture**: Idiomatic Go with composable small interfaces (`provider.Provider` + optional capability interfaces) so adding new platforms requires zero changes to `cli` or `provider`.
+- **Output Contract**: `--json` writes structured JSON envelopes to stdout on success and stderr on failure, with deterministic exit codes (`0`/`2`/`3`/`4`/`5`).
+- **Honest Capability Reporting**: Unsupported capabilities or search options (`--time`, `--duration`, `--version`, `--sort`) must fail fast with `UNSUPPORTED` (exit `4`) rather than being silently ignored.
+- **Safety Boundaries**: All mutations support `--dry-run` and idempotency; destructive actions (`platform playlist delete`) require explicit user confirmation via `--yes`. Names are never used as mutation keys; exact namespaced IDs (`provider:kind:id`) are mandatory.
+- **Documentation Language**: All code comments, specs, plans, and the default `README.md` are maintained in English (`README.zh-CN.md` is provided as a Chinese translation of the README).
 
-## 开发与验收闭环（OpenSpec + Superpowers）
-每个新功能或较大改动都按以下闭环推进：
-1. **提案与规格（`openspec/changes/<change-id>/`）**：
-   - `proposal.md`：背景、目标、非目标、用户验收标准
-   - `tasks.md`：可勾选的任务清单（进度追踪）
-2. **TDD 开发**：先写失败测试，再写最小实现，保持 `go test ./...` 与 `go vet ./...` 全绿。
-3. **验证与验收**：交付前必须实际运行测试与 CLI 验证，对照 `proposal.md` 验收标准逐条确认。
-4. **归档**：验收通过后将稳定规格沉淀到 `openspec/specs/`。
+## Closed-Loop Workflow (OpenSpec + Superpowers)
+1. **Proposal & Plan (`openspec/changes/<change-id>/`)**: Write `proposal.md` (goals, non-goals, contracts, acceptance criteria) and `tasks.md` before implementation.
+2. **TDD**: Write failing tests first (RED), implement minimal passing code (GREEN), and keep `go test -race ./...` and `go vet ./...` green.
+3. **Verification**: Run real test suites and live verification before claiming completion.

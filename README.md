@@ -1,21 +1,24 @@
 # Music CLI
 
-面向 AI Agent 的跨平台音乐 CLI。更轻、更快、无 GUI，不做音频下载，也不在本地保存歌曲文件，而是直接连接你正在使用的音乐平台，让 Agent 完成**理解口味 → 发现与推荐 → 直接收藏 → 治理与整理歌单**的完整闭环。
+English | [简体中文](./README.zh-CN.md)
 
-## 核心定位
+An Agent-first, lightweight, GUI-free cross-platform music CLI. Music CLI never downloads or stores local audio files; instead, it connects directly to the music platforms you already use and pairs them with an open relational memory layer (`ent` ORM: local SQLite by default, or PostgreSQL / MariaDB / MySQL) so AI Agents can deliver **personalized music recommendations** and **large playlist governance**.
 
-- **Agent-First**：纯命令行工具，原生提供结构化 JSON（`--json`）、确定性退出码与错误码、`--dry-run` 预演、`--stdin` 批量管道和幂等写入。
-- **不下载音频，直连平台**：所有曲目都留在你原本使用的音乐平台中，搜索、推荐、点喜欢和加歌单全部直接作用于平台账号。
-- **两大顶层命名空间，边界零歧义**：
-  - `platform`：所有远端音乐平台操作（首发目标：**网易云 `netease`、QQ 音乐 `qq`、Spotify `spotify`**）。
-  - `memory`：本地 SQLite 认知层，只存曲目元数据快照、多维标签（`namespace:value`）和推荐反馈，绝不存音频。
+## Core Positioning
 
-## 构建和运行
+- **Agent-First**: Pure CLI with deterministic `--json` envelopes (stdout on success, stderr on error), stable exit codes and error codes, `--dry-run` previews, `--stdin` batch pipelines, `music guide`, and per-command `--help`.
+- **Direct Platform Operations, Zero Audio Downloads**: All tracks stay on your music platforms; search, discovery, likes, and playlist mutations act directly on your account.
+- **Two Clean Top-Level Namespaces**:
+  - `platform`: Remote music platform operations (initial targets: **Netease Cloud Music `netease`** [live-verified], **QQ Music `qq`**, **Spotify `spotify`**).
+  - `memory`: Local or external SQL cognitive layer storing lightweight track metadata snapshots, multi-dimensional tags (`namespace:value`), and recommendation feedback — never audio files.
 
-核心使用 Go（`ent` ORM + 纯 Go 驱动，零 CGO 依赖），默认开箱即用本地 SQLite，也支持通过环境变量无缝切换至 PostgreSQL 或 MariaDB/MySQL：
+## Build & Configuration
 
-- `MUSIC_CLI_DB_DRIVER`：`sqlite`（默认）| `postgres` | `mysql`（兼容 MariaDB）
-- `MUSIC_CLI_DB_DSN` / `MUSIC_CLI_DB`：数据库连接串或本地 SQLite 路径（默认 `$XDG_DATA_HOME/music-cli/memory.db`）
+Requires Go (`ent` ORM + pure-Go drivers, zero CGO). Local SQLite works out of the box; switch to PostgreSQL or MariaDB/MySQL via environment variables:
+
+- `MUSIC_CLI_DB_DRIVER`: `sqlite` (default) | `postgres` | `mysql` (MariaDB compatible)
+- `MUSIC_CLI_DB_DSN` / `MUSIC_CLI_DB`: Database DSN or local SQLite path (defaults to `$XDG_DATA_HOME/music-cli/memory.db`)
+- `MUSIC_CLI_NETEASE_COOKIE`: Optional Netease session cookie (otherwise loaded from `~/.config/music-cli/sessions.json` after QR login)
 
 ```sh
 go test -race ./...
@@ -25,49 +28,54 @@ go build -o music ./cmd/music
 ./music --json platform list
 ```
 
-## 命令速查
+## Command Reference
 
-全局：`--json` 输出机器可读 JSON 信封；`--provider <平台>` 指定平台（由精确 ID 已能确定平台时可省略）；分页命令接受 `--limit 1..100` 和 `--cursor <游标>`。
+Global flags: `--json` emits structured JSON envelopes; `--provider <id>` selects a provider when not inferred from an exact ID; paged commands accept `--limit 1..100` and `--cursor <token>`. Append `--help` to any group or command for exact usage.
 
-### `platform`（远端音乐平台）
+### Root
 
-| 命令 | 语义 |
+| Command | Description |
 | --- | --- |
-| `platform list` | 列出已注册平台及各项能力状态 |
-| `platform auth status \| begin \| poll <key>` | 查询认证状态、启动扫码交接或轮询保存会话 |
-| `platform track search [<query>] [--artist NAME] [--album NAME] [--time SPEC] [--duration SPEC] [--version TYPE] [--sort MODE]` | 平台目录搜索，支持结构化过滤与排序；传入当前平台不支持的参数时直接报 `UNSUPPORTED`（绝不静默忽略） |
-| `platform track get <track-id>` | 精确版本详情（含同作品其他版本与平台分类） |
-| `platform track related <track-id> [--include-known]` | 从精确版本发现相似候选 |
-| `platform track recommend` | 获取账号级个性化推荐曲目（如每日推荐及推荐理由） |
-| `platform category list` | 读取平台原生分类（只读） |
-| `platform category search <category-id>… [--mode all\|any]` | 按平台分类检索 |
-| `platform playlist list [--scope all\|mine\|saved\|likes]` | 列出个人/收藏/喜欢歌单 |
-| `platform playlist tracks <playlist-id>` | 查看歌单曲目及精确版本 |
-| `platform playlist find <track-id> [--playlist-id ID]` | 查询曲目所在歌单 |
-| `platform playlist create <name> [--dry-run]` | 显式创建自有歌单 |
-| `platform playlist delete <playlist-id> [--dry-run] [--yes]` | 删除自有歌单（破坏性操作：非 `--dry-run` 时必须经用户同意并显式传 `--yes`） |
-| `platform playlist add\|remove <playlist-id> <track-id>… [--stdin] [--dry-run]` | 批量增删歌单曲目，支持 `--stdin` 与预演 |
-| `platform playlist likes` | 读取喜欢列表 |
-| `platform playlist like\|unlike <track-id>… [--stdin] [--dry-run]` | 批量喜欢/取消喜欢，支持 `--stdin` 与预演 |
-| `platform profile recent [--since YYYY-MM-DD\|RFC3339]` | 最近播放事件 |
-| `platform profile top [--range week\|all] [--since YYYY-MM-DD\|RFC3339]` | 听歌排行（支持周榜 `week` 与历史总榜 `all`） |
-| `platform profile taste [--since YYYY-MM-DD\|RFC3339]` | 平台侧口味摘要 |
+| `guide` | Concise Agent capability overview, strengths, and safety rules (supports `--json`) |
 
-### `memory`（本地 SQLite 认知层）
+### `platform` (Remote Music Platforms)
 
-| 命令 | 语义 |
+| Command | Description |
 | --- | --- |
-| `memory sync <playlist-id> \| --likes [--provider ID]` | 将平台歌单或喜欢曲目元数据快照同步到本地 |
-| `memory tag <track-id>… [--add k:v]… [--remove k:v]…` | 给曲目打/删多维标签（如 `scene:coding`、`mood:chill`） |
-| `memory tag --stdin` | 通过 JSONL 批量打标（`{"track_id":"...","add":[...]}`） |
-| `memory tags [--namespace k]` | 列出本地已有标签及曲目计数 |
-| `memory query [--tag k:v]… [--mode all\|any] [--playlist-id ID] [--untagged]` | 多维标签筛选或查找未打标曲目 |
-| `memory feedback <track-id> --action accept\|skip\|reject [--reason TEXT]` | 记录推荐反馈，避免重复踩雷 |
-| `memory feedbacks [--action accept\|skip\|reject]` | 查询历史推荐反馈 |
+| `platform list` | List registered providers, capability statuses, and supported search filters/sorts |
+| `platform auth status \| begin \| poll <key>` | Check auth status, start QR/OAuth handoff, or poll & persist session (`0600`) |
+| `platform track search [<query>] [--artist NAME] [--album NAME] [--time SPEC] [--duration SPEC] [--version TYPE] [--sort MODE]` | Search catalog; passing an unsupported option fails fast with `UNSUPPORTED` (exit 4) |
+| `platform track get <track-id>` | Get exact track details |
+| `platform track related <track-id> [--include-known]` | Discover related candidate tracks from a seed track |
+| `platform track recommend` | Fetch personalized account-level recommendations (e.g. daily recommendations) |
+| `platform category list` | List read-only platform categories |
+| `platform category search <category-id>... [--mode all\|any]` | Find tracks by platform category IDs |
+| `platform playlist list [--scope all\|mine\|saved\|likes]` | List user-owned, saved, or liked playlists |
+| `platform playlist tracks <playlist-id>` | List tracks inside a playlist |
+| `platform playlist find <track-id> [--playlist-id ID]` | Find playlists containing a track |
+| `platform playlist create <name> [--dry-run]` | Create a new user-owned playlist |
+| `platform playlist delete <playlist-id> [--dry-run] [--yes]` | Delete a playlist (destructive: requires explicit user consent via `--yes` unless `--dry-run`) |
+| `platform playlist add\|remove <playlist-id> <track-id>... [--stdin] [--dry-run]` | Batch add/remove playlist tracks with `--stdin` and `--dry-run` |
+| `platform playlist likes` | List liked tracks |
+| `platform playlist like\|unlike <track-id>... [--stdin] [--dry-run]` | Batch like/unlike tracks with `--stdin` and `--dry-run` |
+| `platform profile recent [--since YYYY-MM-DD\|RFC3339]` | List recent play events |
+| `platform profile top [--range week\|all] [--since YYYY-MM-DD\|RFC3339]` | List top played tracks (`week` or `all` time) |
+| `platform profile taste [--since YYYY-MM-DD\|RFC3339]` | Retrieve platform-side taste summary when supported |
 
-## 接口与可扩展设计
+### `memory` (Relational Cognitive Layer)
 
-- **零入侵接入新平台（`provider`）**：新平台只需实现 `provider.Provider`（`ID()` / `DisplayName()`）及自身支持的若干小接口（`Catalog`、`Categories`、`Discovery`、`Library`、`LibraryWriter`、`BatchLibraryWriter`、`History`、`Taste`、`Auth`），通过 `Registry.Register` 一行注册即可自动完成能力发现与路由，无需改动 `cli` 代码。
-- **精确 ID**：统一为 `provider:kind:id`（如 `netease:track:123`、`netease:playlist:456`、`netease:category:folk`）；拒绝跨平台混传 ID。
-- **JSON 信封与退出码**：`--json` 成功只写 stdout，失败只写 stderr（`ok:false` + `error:{code,message,details}`）。退出码：0 正常；2 输入错误；3 找不到；4 不支持/未配置/需授权/只读；5 上游或内部错误。
-- **安全写入**：所有写入支持 `--dry-run` 且幂等；平台原生支持批量写入时自动走 `BatchLibraryWriter`，否则优雅降级逐条执行并汇总 `BatchWriteResult`。
+| Command | Description |
+| --- | --- |
+| `memory sync <playlist-id> \| --likes [--provider ID]` | Sync track metadata snapshot from a platform playlist or likes list |
+| `memory tag <track-id>... [--add k:v]... [--remove k:v]...` | Add/remove normalized multi-dimensional tags (`namespace:value`) |
+| `memory tag --stdin` | Batch tag via JSONL (`{"track_id":"...","add":[...],"remove":[...]}`) |
+| `memory tags [--namespace k]` | List existing tags and track counts |
+| `memory query [--tag k:v]... [--mode all\|any] [--playlist-id ID] [--untagged]` | Query tracks by tags or list untagged tracks |
+| `memory feedback <track-id> --action accept\|skip\|reject [--reason TEXT]` | Record recommendation feedback |
+| `memory feedbacks [--action accept\|skip\|reject]` | List recorded recommendation feedback |
+
+## Architecture & Contracts
+
+- **Composable Provider Interfaces (`provider`)**: Adding a new platform only requires implementing `provider.Provider` plus whichever capability interfaces the platform supports (`Catalog`, `SearchCapable`, `Categories`, `Discovery`, `Recommender`, `Library`, `LibraryWriter`, `BatchLibraryWriter`, `PlaylistDeleter`, `History`, `Taste`, `Auth`, `AuthPoller`), then registering it in `cmd/music/main.go`. Capabilities are discovered automatically with zero changes to `cli`.
+- **Exact Namespaced IDs**: All entity IDs follow `provider:kind:id` (e.g. `netease:track:186016`, `netease:playlist:12345`, `netease:category:...`). Cross-provider IDs in a single command are rejected.
+- **JSON Envelope & Exit Codes**: `--json` writes success envelopes to stdout and error envelopes (`ok: false`, `error: {code, message, details}`) to stderr. Exit codes: `0` success; `2` usage / invalid input / missing `--yes`; `3` not found; `4` unsupported / not configured / auth required / read-only; `5` upstream / rate limited / internal error.
