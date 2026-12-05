@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -52,7 +53,15 @@ func (p *Provider) ListCategories(ctx context.Context, page v1.PageRequest) (v1.
 	if err := p.postInnerTube(ctx, "/youtubei/v1/browse", map[string]any{
 		"browseId": "FEmusic_moods_and_genres",
 	}, &resp); err != nil {
-		return v1.Page[v1.Category]{}, err
+		var apiErr *v1.Error
+		if !errors.As(err, &apiErr) || apiErr.Code != v1.NotFoundCode {
+			return v1.Page[v1.Category]{}, err
+		}
+		if fbErr := p.postInnerTube(ctx, "/youtubei/v1/browse", map[string]any{
+			"browseId": "FEmusic_explore",
+		}, &resp); fbErr != nil {
+			return v1.Page[v1.Category]{}, fbErr
+		}
 	}
 
 	var all []v1.Category

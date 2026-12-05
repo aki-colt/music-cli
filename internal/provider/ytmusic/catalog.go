@@ -252,9 +252,45 @@ type ytGridRenderer struct {
 	Items []ytGridItem `json:"items"`
 }
 
+type ytCardShelf struct {
+	Title    ytRuns             `json:"title"`
+	Subtitle ytRuns             `json:"subtitle"`
+	Contents []ytSectionContent `json:"contents"`
+}
+
+func (c *ytCardShelf) toTrack() (v1.Track, bool) {
+	if c == nil {
+		return v1.Track{}, false
+	}
+	var vid string
+	for _, run := range c.Title.Runs {
+		if run.NavigationEndpoint != nil && run.NavigationEndpoint.WatchEndpoint != nil &&
+			run.NavigationEndpoint.WatchEndpoint.VideoID != "" {
+			vid = run.NavigationEndpoint.WatchEndpoint.VideoID
+			break
+		}
+	}
+	if vid == "" {
+		return v1.Track{}, false
+	}
+	artists, album, dur := parseMetaRuns(c.Subtitle.Runs, true)
+	if artists == nil {
+		artists = []v1.NameRef{}
+	}
+	return v1.Track{
+		ID:         v1.ID(fmt.Sprintf("%s:track:%s", ProviderID, vid)),
+		Title:      c.Title.text(),
+		Artists:    artists,
+		Album:      album,
+		DurationMS: dur,
+	}, true
+}
+
 type ytSectionItem struct {
 	MusicShelfRenderer         *ytShelf         `json:"musicShelfRenderer"`
 	MusicPlaylistShelfRenderer *ytShelf         `json:"musicPlaylistShelfRenderer"`
+	ItemSectionRenderer        *ytShelf         `json:"itemSectionRenderer"`
+	MusicCardShelfRenderer     *ytCardShelf     `json:"musicCardShelfRenderer"`
 	MusicCarouselShelfRenderer *ytCarouselShelf `json:"musicCarouselShelfRenderer"`
 	GridRenderer               *ytGridRenderer  `json:"gridRenderer"`
 }
@@ -429,55 +465,92 @@ func (p *Provider) Search(ctx context.Context, query v1.TrackSearchQuery, page v
 		payload["continuation"] = page.Cursor
 	}
 
-	var resp struct {
-		Contents *struct {
-			TabbedSearchResultsRenderer *struct {
-				Tabs []ytBrowseTab `json:"tabs"`
-			} `json:"tabbedSearchResultsRenderer"`
-		} `json:"contents"`
-		ContinuationContents *struct {
-			MusicShelfContinuation *ytShelf `json:"musicShelfContinuation"`
-		} `json:"continuationContents"`
+	runSearch := func(reqPayload map[string]any) ([]v1.Track, *string, error) {
+		var resp struct {
+			Contents *struct {
+				TabbedSearchResultsRenderer *struct {
+					Tabs []ytBrowseTab `json:"tabs"`
+				} `json:"tabbedSearchResultsRenderer"`
+			} `json:"contents"`
+			ContinuationContents *struct {
+				MusicShelfContinuation *ytShelf `json:"musicShelfContinuation"`
+			} `json:"continuationContents"`
+		}
+		if err := p.postInnerTube(ctx, "/youtubei/v1/search", reqPayload, &resp); err != nil {
+			return nil, nil, err
+		}
+
+		var tracks []v1.Track
+		seen := map[v1.ID]struct{}{}
+		var nextCursor *string
+
+		addTrack := func(tr v1.Track) {
+			if _, dup := seen[tr.ID]; dup {
+				return
+			}
+			seen[tr.ID] = struct{}{}
+			tracks = append(tracks, tr)
+		}
+
+		collectShelf := func(shelf *ytShelf) {
+			if shelf == nil {
+				return
+			}
+			for _, c := range shelf.Contents {
+				if c.MusicResponsiveListItemRenderer != nil {
+					if tr, ok := c.MusicResponsiveListItemRenderer.toTrack(); ok {
+						addTrack(tr)
+					}
+				}
+			}
+			if nextCursor == nil {
+				for _, cont := range shelf.Continuations {
+					if cont.NextContinuationData != nil && cont.NextContinuationData.Continuation != "" {
+						token := cont.NextContinuationData.Continuation
+						nextCursor = &token
+						break
+					}
+				}
+			}
+		}
+
+		if resp.ContinuationContents != nil {
+			collectShelf(resp.ContinuationContents.MusicShelfContinuation)
+		}
+		if resp.Contents != nil && resp.Contents.TabbedSearchResultsRenderer != nil {
+			for _, tab := range resp.Contents.TabbedSearchResultsRenderer.Tabs {
+				if tab.TabRenderer == nil || tab.TabRenderer.Content == nil || tab.TabRenderer.Content.SectionListRenderer == nil {
+					continue
+				}
+				for _, sec := range tab.TabRenderer.Content.SectionListRenderer.Contents {
+					if sec.MusicCardShelfRenderer != nil {
+						if tr, ok := sec.MusicCardShelfRenderer.toTrack(); ok {
+							addTrack(tr)
+						}
+						for _, c := range sec.MusicCardShelfRenderer.Contents {
+							if c.MusicResponsiveListItemRenderer != nil {
+								if tr, ok := c.MusicResponsiveListItemRenderer.toTrack(); ok {
+									addTrack(tr)
+								}
+							}
+						}
+					}
+					collectShelf(sec.MusicShelfRenderer)
+					collectShelf(sec.ItemSectionRenderer)
+				}
+			}
+		}
+		return tracks, nextCursor, nil
 	}
-	if err := p.postInnerTube(ctx, "/youtubei/v1/search", payload, &resp); err != nil {
+
+	tracks, nextCursor, err := runSearch(payload)
+	if err != nil {
 		return v1.Page[v1.Track]{}, err
 	}
-
-	var tracks []v1.Track
-	var nextCursor *string
-
-	collectShelf := func(shelf *ytShelf) {
-		if shelf == nil {
-			return
-		}
-		for _, c := range shelf.Contents {
-			if c.MusicResponsiveListItemRenderer != nil {
-				if tr, ok := c.MusicResponsiveListItemRenderer.toTrack(); ok {
-					tracks = append(tracks, tr)
-				}
-			}
-		}
-		if nextCursor == nil {
-			for _, cont := range shelf.Continuations {
-				if cont.NextContinuationData != nil && cont.NextContinuationData.Continuation != "" {
-					token := cont.NextContinuationData.Continuation
-					nextCursor = &token
-					break
-				}
-			}
-		}
-	}
-
-	if resp.ContinuationContents != nil {
-		collectShelf(resp.ContinuationContents.MusicShelfContinuation)
-	}
-	if resp.Contents != nil && resp.Contents.TabbedSearchResultsRenderer != nil {
-		for _, tab := range resp.Contents.TabbedSearchResultsRenderer.Tabs {
-			if tab.TabRenderer == nil || tab.TabRenderer.Content == nil || tab.TabRenderer.Content.SectionListRenderer == nil {
-				continue
-			}
-			for _, sec := range tab.TabRenderer.Content.SectionListRenderer.Contents {
-				collectShelf(sec.MusicShelfRenderer)
+	if len(tracks) == 0 && page.Cursor == "" {
+		if fallbackPayload, ok := payload["query"]; ok {
+			if fbTracks, fbNext, fbErr := runSearch(map[string]any{"query": fallbackPayload}); fbErr == nil && len(fbTracks) > 0 {
+				tracks, nextCursor = fbTracks, fbNext
 			}
 		}
 	}
@@ -719,34 +792,44 @@ func (p *Provider) Recommend(ctx context.Context, page v1.PageRequest) (v1.Page[
 		})
 	}
 
-	for _, sec := range resp.sectionItems() {
-		if sec.MusicCarouselShelfRenderer != nil {
-			reason := ""
-			if sec.MusicCarouselShelfRenderer.Header != nil && sec.MusicCarouselShelfRenderer.Header.BasicHeader != nil {
-				reason = sec.MusicCarouselShelfRenderer.Header.BasicHeader.Title.text()
-			}
-			for _, c := range sec.MusicCarouselShelfRenderer.Contents {
-				if c.MusicResponsiveListItemRenderer != nil {
-					if tr, ok := c.MusicResponsiveListItemRenderer.toTrack(); ok {
-						addTrack(tr, reason)
+	collectBrowse := func(b ytBrowseResponse) {
+		for _, sec := range b.sectionItems() {
+			if sec.MusicCarouselShelfRenderer != nil {
+				reason := ""
+				if sec.MusicCarouselShelfRenderer.Header != nil && sec.MusicCarouselShelfRenderer.Header.BasicHeader != nil {
+					reason = sec.MusicCarouselShelfRenderer.Header.BasicHeader.Title.text()
+				}
+				for _, c := range sec.MusicCarouselShelfRenderer.Contents {
+					if c.MusicResponsiveListItemRenderer != nil {
+						if tr, ok := c.MusicResponsiveListItemRenderer.toTrack(); ok {
+							addTrack(tr, reason)
+						}
+					}
+					if c.MusicTwoRowItemRenderer != nil {
+						if tr, ok := c.MusicTwoRowItemRenderer.toTrack(); ok {
+							addTrack(tr, reason)
+						}
 					}
 				}
-				if c.MusicTwoRowItemRenderer != nil {
-					if tr, ok := c.MusicTwoRowItemRenderer.toTrack(); ok {
-						addTrack(tr, reason)
+			}
+			if sec.MusicShelfRenderer != nil {
+				reason := sec.MusicShelfRenderer.Title.text()
+				for _, c := range sec.MusicShelfRenderer.Contents {
+					if c.MusicResponsiveListItemRenderer != nil {
+						if tr, ok := c.MusicResponsiveListItemRenderer.toTrack(); ok {
+							addTrack(tr, reason)
+						}
 					}
 				}
 			}
 		}
-		if sec.MusicShelfRenderer != nil {
-			reason := sec.MusicShelfRenderer.Title.text()
-			for _, c := range sec.MusicShelfRenderer.Contents {
-				if c.MusicResponsiveListItemRenderer != nil {
-					if tr, ok := c.MusicResponsiveListItemRenderer.toTrack(); ok {
-						addTrack(tr, reason)
-					}
-				}
-			}
+	}
+
+	collectBrowse(resp)
+	if len(items) == 0 {
+		var expResp ytBrowseResponse
+		if err := p.postInnerTube(ctx, "/youtubei/v1/browse", map[string]any{"browseId": "FEmusic_explore"}, &expResp); err == nil {
+			collectBrowse(expResp)
 		}
 	}
 

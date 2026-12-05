@@ -19,7 +19,7 @@ const (
 	defaultBaseURL       = "https://music.youtube.com"
 	defaultOrigin        = "https://music.youtube.com"
 	defaultClientName    = "WEB_REMIX"
-	defaultClientVersion = "1.20250101.01.00"
+	defaultClientVersion = "1.20260301.01.00"
 	defaultUserAgent     = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
 )
 
