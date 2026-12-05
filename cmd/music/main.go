@@ -7,6 +7,7 @@ import (
 
 	"github.com/aki-colt/music-cli/internal/cli"
 	"github.com/aki-colt/music-cli/internal/memory"
+	"github.com/aki-colt/music-cli/internal/provider/bilibili"
 	"github.com/aki-colt/music-cli/internal/provider/netease"
 	"github.com/aki-colt/music-cli/internal/provider/qq"
 	"github.com/aki-colt/music-cli/internal/provider/spotify"
@@ -19,6 +20,7 @@ func main() {
 	defer stop()
 
 	reg, _ := provider.NewRegistry(
+		bilibili.NewFromEnv(),
 		netease.NewFromEnv(),
 		qq.NewFromEnv(),
 		spotify.NewFromEnv(),
