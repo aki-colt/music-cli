@@ -410,11 +410,11 @@ func TestSpotifyLibraryBatchWriteAndDelete(t *testing.T) {
 			removeChunks = append(removeChunks, len(uids))
 			writeJSON(t, w, map[string]any{"data": map[string]any{"removeItemsFromPlaylist": map[string]any{"__typename": "RemoveItemsFromPlaylistPayload"}}})
 		case opAddToLibrary:
-			uris, _ := req.Variables["uris"].([]any)
+			uris, _ := req.Variables["libraryItemUris"].([]any)
 			likeChunks = append(likeChunks, len(uris))
 			writeJSON(t, w, map[string]any{"data": map[string]any{"addToLibrary": map[string]any{}}})
 		case opRemoveFromLibrary:
-			uris, _ := req.Variables["uris"].([]any)
+			uris, _ := req.Variables["libraryItemUris"].([]any)
 			unlikeChunks = append(unlikeChunks, len(uris))
 			writeJSON(t, w, map[string]any{"data": map[string]any{"removeFromLibrary": map[string]any{}}})
 		default:

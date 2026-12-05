@@ -241,6 +241,7 @@ func (p *Provider) Likes(ctx context.Context, page v1.PageRequest) (v1.Page[v1.L
 							ISOString string `json:"isoString"`
 						} `json:"addedAt"`
 						Track struct {
+							URI  string          `json:"_uri"`
 							Data pathfinderTrack `json:"data"`
 						} `json:"track"`
 					} `json:"items"`
@@ -259,6 +260,9 @@ func (p *Provider) Likes(ctx context.Context, page v1.PageRequest) (v1.Page[v1.L
 	trkPage := resp.Me.Library.Tracks
 	items := make([]v1.Like, 0, len(trkPage.Items))
 	for _, it := range trkPage.Items {
+		if it.Track.Data.URI == "" && it.Track.URI != "" {
+			it.Track.Data.URI = it.Track.URI
+		}
 		tr, ok := it.Track.Data.toTrack()
 		if !ok {
 			continue
@@ -372,7 +376,8 @@ func (p *Provider) DeletePlaylist(ctx context.Context, playlistID v1.ID, options
 					{
 						"kind": "REM",
 						"rem": map[string]any{
-							"items": []map[string]any{{"uri": "spotify:playlist:" + native}},
+							"items":      []map[string]any{{"uri": "spotify:playlist:" + native}},
+							"itemsAsKey": true,
 						},
 					},
 				},
@@ -565,7 +570,7 @@ func (p *Provider) SetLikedBatch(ctx context.Context, trackIDs []v1.ID, present 
 		for _, n := range natives[start:end] {
 			uris = append(uris, "spotify:track:"+n)
 		}
-		if err := p.doPathfinder(ctx, true, op, hashMutateLibrary, map[string]any{"uris": uris}, nil); err != nil {
+		if err := p.doPathfinder(ctx, true, op, hashMutateLibrary, map[string]any{"libraryItemUris": uris}, nil); err != nil {
 			return v1.BatchWriteResult{}, err
 		}
 	}
