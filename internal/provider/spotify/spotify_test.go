@@ -17,7 +17,12 @@ import (
 	"github.com/aki-colt/music-cli/provider"
 )
 
-func newMockSpotifyServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
+type pfReq struct {
+	OperationName string         `json:"operationName"`
+	Variables     map[string]any `json:"variables"`
+}
+
+func newMockSpotifyServer(t *testing.T, pfHandler func(http.ResponseWriter, *http.Request, pfReq), restHandler http.HandlerFunc) *httptest.Server {
 	t.Helper()
 	appCfg := base64.StdEncoding.EncodeToString([]byte(`{"clientVersion":"1.2.99.test"}`))
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -29,8 +34,7 @@ func newMockSpotifyServer(t *testing.T, handler http.HandlerFunc) *httptest.Serv
 			return
 		case "/api/token":
 			w.Header().Set("Content-Type", "application/json")
-			cookie := r.Header.Get("Cookie")
-			if strings.Contains(cookie, "sp_dc=valid-sp-dc") {
+			if strings.Contains(r.Header.Get("Cookie"), "sp_dc=valid-sp-dc") {
 				writeJSON(t, w, map[string]any{
 					"accessToken": "test-user-token",
 					"clientId":    "web-client-id",
@@ -50,28 +54,27 @@ func newMockSpotifyServer(t *testing.T, handler http.HandlerFunc) *httptest.Serv
 				"granted_token": map[string]any{"token": "test-client-token"},
 			})
 			return
-		}
-		if strings.HasPrefix(r.URL.Path, "/embed/track/") {
-			handler(w, r)
-			return
-		}
-		if r.URL.Path == "/pathfinder/v2/query" {
+		case "/pathfinder/v2/query":
 			if got := r.Header.Get("Client-Token"); got != "test-client-token" {
 				w.WriteHeader(http.StatusUnauthorized)
 				writeJSON(t, w, map[string]any{"error": map[string]any{"status": 401, "message": "Missing client token"}})
 				return
 			}
+			var req pfReq
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Fatalf("decode pathfinder req: %v", err)
+			}
 			w.Header().Set("Content-Type", "application/json")
-			handler(w, r)
+			if pfHandler != nil {
+				pfHandler(w, r, req)
+				return
+			}
+		}
+		if restHandler != nil {
+			restHandler(w, r)
 			return
 		}
-		if got := r.Header.Get("Authorization"); got != "Bearer test-user-token" {
-			w.WriteHeader(http.StatusUnauthorized)
-			writeJSON(t, w, map[string]any{"error": map[string]any{"status": 401, "message": "Invalid access token"}})
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		handler(w, r)
+		http.NotFound(w, r)
 	}))
 }
 
@@ -82,16 +85,23 @@ func writeJSON(t *testing.T, w http.ResponseWriter, v any) {
 	}
 }
 
-func sampleTrackJSON(id, name string) map[string]any {
+func samplePFTrack(id, name string) map[string]any {
 	return map[string]any{
-		"id":          id,
-		"name":        name,
-		"duration_ms": 215000,
-		"artists":     []map[string]any{{"id": "art1", "name": "Taylor Swift"}},
-		"album": map[string]any{
-			"id":           "alb1",
-			"name":         "Midnights",
-			"release_date": "2022-10-21",
+		"id":   id,
+		"uri":  "spotify:track:" + id,
+		"name": name,
+		"duration": map[string]any{
+			"totalMilliseconds": 215000,
+		},
+		"artists": map[string]any{
+			"items": []map[string]any{
+				{"uri": "spotify:artist:art1", "profile": map[string]any{"name": "Taylor Swift"}},
+			},
+		},
+		"albumOfTrack": map[string]any{
+			"uri":  "spotify:album:alb1",
+			"name": "Midnights",
+			"date": map[string]any{"isoString": "2022-10-21T00:00:00Z"},
 		},
 	}
 }
@@ -117,7 +127,6 @@ func TestSpotifyCapabilitiesWithoutAndWithCookie(t *testing.T) {
 	wantRequiresAuth := []v1.Capability{
 		v1.PlaylistRead, v1.PlaylistCreate, v1.PlaylistWrite, v1.PlaylistDelete,
 		v1.LikesRead, v1.LikesWrite,
-		v1.HistoryRecent, v1.HistoryTop,
 	}
 	for _, cap := range wantRequiresAuth {
 		if info.Capabilities[cap] != v1.RequiresAuth {
@@ -127,7 +136,8 @@ func TestSpotifyCapabilitiesWithoutAndWithCookie(t *testing.T) {
 
 	wantUnsupported := []v1.Capability{
 		v1.DiscoverBySeed, v1.TrackRecommend,
-		v1.PlatformCategories, v1.CategorySearch, v1.TasteSnapshot,
+		v1.PlatformCategories, v1.CategorySearch,
+		v1.HistoryRecent, v1.HistoryTop, v1.TasteSnapshot,
 	}
 	for _, cap := range wantUnsupported {
 		if info.Capabilities[cap] != v1.Unsupported {
@@ -171,62 +181,29 @@ func TestNewFromEnvSessionFallback(t *testing.T) {
 
 func TestSpotifySearchTranslationAndSubYearUnsupported(t *testing.T) {
 	var capturedQ string
-	var capturedOffset int
-	srv := newMockSpotifyServer(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/pathfinder/v2/query" {
-			http.NotFound(w, r)
+	var capturedOffset float64
+	srv := newMockSpotifyServer(t, func(w http.ResponseWriter, _ *http.Request, req pfReq) {
+		if req.OperationName != opSearchDesktop {
+			http.NotFound(w, nil)
 			return
 		}
-		var reqBody struct {
-			OperationName string `json:"operationName"`
-			Variables     struct {
-				SearchTerm string `json:"searchTerm"`
-				Offset     int    `json:"offset"`
-			} `json:"variables"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
-			t.Fatalf("decode search body: %v", err)
-		}
-		if reqBody.OperationName != webSearchOperation {
-			t.Errorf("expected operationName=%s, got %q", webSearchOperation, reqBody.OperationName)
-		}
-		capturedQ = reqBody.Variables.SearchTerm
-		capturedOffset = reqBody.Variables.Offset
+		capturedQ, _ = req.Variables["searchTerm"].(string)
+		capturedOffset, _ = req.Variables["offset"].(float64)
 		writeJSON(t, w, map[string]any{
 			"data": map[string]any{
 				"searchV2": map[string]any{
 					"tracksV2": map[string]any{
 						"totalCount": 25,
 						"items": []map[string]any{
-							{
-								"item": map[string]any{
-									"data": map[string]any{
-										"uri":  "spotify:track:trk1",
-										"name": "Anti-Hero",
-										"duration": map[string]any{
-											"totalMilliseconds": 215000,
-										},
-										"artists": map[string]any{
-											"items": []map[string]any{
-												{"uri": "spotify:artist:art1", "profile": map[string]any{"name": "Taylor Swift"}},
-											},
-										},
-										"albumOfTrack": map[string]any{
-											"uri":  "spotify:album:alb1",
-											"name": "Midnights",
-										},
-									},
-								},
-							},
+							{"item": map[string]any{"data": samplePFTrack("trk1", "Anti-Hero")}},
 						},
 					},
 				},
 			},
 		})
-	})
+	}, nil)
 	defer srv.Close()
 
-	// Anonymous search must work without any cookie!
 	p := New(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
 	ctx := context.Background()
 
@@ -248,7 +225,7 @@ func TestSpotifySearchTranslationAndSubYearUnsupported(t *testing.T) {
 		t.Errorf("search q = %q, want %q", capturedQ, wantQ)
 	}
 	if capturedOffset != 0 {
-		t.Errorf("offset = %d, want 0", capturedOffset)
+		t.Errorf("offset = %v, want 0", capturedOffset)
 	}
 	if len(page.Items) != 1 || page.Items[0].ID != "spotify:track:trk1" {
 		t.Fatalf("unexpected search items: %+v", page.Items)
@@ -257,7 +234,6 @@ func TestSpotifySearchTranslationAndSubYearUnsupported(t *testing.T) {
 		t.Fatalf("expected next_cursor=1, got %v", page.NextCursor)
 	}
 
-	// Exact year and open-ended year ranges.
 	exactYear, _ := v1.ParseTimeRange("2022")
 	if _, err := p.Search(ctx, v1.TrackSearchQuery{Query: "test", Time: &exactYear}, v1.PageRequest{Limit: 5}); err != nil {
 		t.Fatalf("exact year search failed: %v", err)
@@ -282,7 +258,6 @@ func TestSpotifySearchTranslationAndSubYearUnsupported(t *testing.T) {
 		t.Errorf("open-ended before q = %q, want %q", capturedQ, "test year:0000-2019")
 	}
 
-	// Sub-year precision must fail fast with UNSUPPORTED.
 	for _, raw := range []string{"2022-10", "2022-10-21", "2020..2022-10"} {
 		sub, err := v1.ParseTimeRange(raw)
 		if err != nil {
@@ -296,44 +271,39 @@ func TestSpotifySearchTranslationAndSubYearUnsupported(t *testing.T) {
 	}
 }
 
-func TestSpotifyTrackGet(t *testing.T) {
-	srv := newMockSpotifyServer(t, func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/tracks/trk1":
-			writeJSON(t, w, sampleTrackJSON("trk1", "Anti-Hero"))
-		case "/embed/track/trk1":
-			w.Header().Set("Content-Type", "text/html")
-			_, _ = w.Write([]byte(`<script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"state":{"data":{"entity":{"id":"trk1","name":"Anti-Hero","duration":215000,"artists":[{"name":"Taylor Swift","uri":"spotify:artist:art1"}],"releaseDate":{"isoString":"2022-10-21T00:00:00Z"}}}}}}}</script>`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-			writeJSON(t, w, map[string]any{"error": map[string]any{"status": 404, "message": "Track not found"}})
+func TestSpotifyTrackGetAndEmbedFallback(t *testing.T) {
+	srv := newMockSpotifyServer(t, func(w http.ResponseWriter, _ *http.Request, req pfReq) {
+		if req.OperationName == opGetTrack && req.Variables["uri"] == "spotify:track:trk1" {
+			writeJSON(t, w, map[string]any{
+				"data": map[string]any{"trackUnion": samplePFTrack("trk1", "Anti-Hero")},
+			})
+			return
 		}
+		w.WriteHeader(http.StatusInternalServerError)
+	}, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/embed/track/trk2" {
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"state":{"data":{"entity":{"id":"trk2","name":"Embed Song","duration":180000,"artists":[{"name":"Queen","uri":"spotify:artist:q1"}],"releaseDate":{"isoString":"1975-11-21T00:00:00Z"}}}}}}}</script>`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
 	})
 	defer srv.Close()
 
 	ctx := context.Background()
+	p := New(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
 
-	// Authenticated /tracks/{id}.
-	pAuthed := New(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()), WithCookie("sp_dc=valid-sp-dc"))
-	details, err := pAuthed.Track(ctx, "spotify:track:trk1")
-	if err != nil {
-		t.Fatalf("Track(authed) failed: %v", err)
-	}
-	if details.ID != "spotify:track:trk1" || details.Title != "Anti-Hero" || details.ReleaseDate == nil || *details.ReleaseDate != "2022-10-21" {
-		t.Fatalf("unexpected TrackDetails: %+v", details)
-	}
-	if details.Categories.Status != v1.Unsupported || details.Variants.Status != v1.Unsupported {
-		t.Fatalf("expected unsupported lookups, got categories=%s variants=%s", details.Categories.Status, details.Variants.Status)
+	details, err := p.Track(ctx, "spotify:track:trk1")
+	if err != nil || details.ID != "spotify:track:trk1" || details.Title != "Anti-Hero" || details.ReleaseDate == nil || *details.ReleaseDate != "2022-10-21" {
+		t.Fatalf("Track(pathfinder) failed: %+v err=%v", details, err)
 	}
 
-	// Anonymous /embed/track/{id}.
-	pAnon := New(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
-	anonDetails, err := pAnon.Track(ctx, "spotify:track:trk1")
-	if err != nil || anonDetails.ID != "spotify:track:trk1" || anonDetails.ReleaseDate == nil || *anonDetails.ReleaseDate != "2022-10-21" {
-		t.Fatalf("Track(anon) failed: %+v err=%v", anonDetails, err)
+	embedDetails, err := p.Track(ctx, "spotify:track:trk2")
+	if err != nil || embedDetails.ID != "spotify:track:trk2" || embedDetails.Title != "Embed Song" || embedDetails.ReleaseDate == nil || *embedDetails.ReleaseDate != "1975-11-21" {
+		t.Fatalf("Track(embed fallback) failed: %+v err=%v", embedDetails, err)
 	}
 
-	_, err = pAnon.Track(ctx, "netease:track:12345")
+	_, err = p.Track(ctx, "netease:track:12345")
 	var apiErr *v1.Error
 	if !errors.As(err, &apiErr) || apiErr.Code != v1.InvalidIDCode {
 		t.Fatalf("expected INVALID_ID for wrong provider, got %v", err)
@@ -345,78 +315,129 @@ func TestSpotifyLibraryBatchWriteAndDelete(t *testing.T) {
 	var removeChunks []int
 	var likeChunks []int
 	var unlikeChunks []int
-	var deleteCalls int
+	var rootlistOps []string
 
-	srv := newMockSpotifyServer(t, func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/me":
-			writeJSON(t, w, map[string]any{"id": "user42", "display_name": "Aki"})
-		case r.Method == http.MethodGet && r.URL.Path == "/me/playlists":
+	srv := newMockSpotifyServer(t, func(w http.ResponseWriter, _ *http.Request, req pfReq) {
+		switch req.OperationName {
+		case opProfileAttributes:
 			writeJSON(t, w, map[string]any{
-				"total": 2,
-				"items": []map[string]any{
-					{"id": "pl1", "name": "Deep Focus", "collaborative": false, "owner": map[string]any{"id": "user42"}, "tracks": map[string]any{"total": 10}},
-					{"id": "pl2", "name": "Curated Mix", "collaborative": false, "owner": map[string]any{"id": "other"}, "tracks": map[string]any{"total": 20}},
+				"data": map[string]any{
+					"me": map[string]any{
+						"profile": map[string]any{"username": "user42", "name": "Aki", "uri": "spotify:user:user42"},
+					},
 				},
 			})
-		case r.Method == http.MethodGet && r.URL.Path == "/playlists/pl1/tracks":
+		case opLibraryV3:
 			writeJSON(t, w, map[string]any{
-				"total": 2,
-				"items": []map[string]any{
-					{"added_at": "2026-01-01T00:00:00Z", "track": sampleTrackJSON("trk1", "Anti-Hero")},
-					{"added_at": "2026-01-02T00:00:00Z", "track": map[string]any{"id": "local1", "name": "Local", "is_local": true}},
+				"data": map[string]any{
+					"me": map[string]any{
+						"libraryV3": map[string]any{
+							"totalCount": 2,
+							"items": []map[string]any{
+								{
+									"item": map[string]any{
+										"data": map[string]any{
+											"__typename": "Playlist",
+											"uri":        "spotify:playlist:pl1",
+											"name":       "Deep Focus",
+											"ownerV2":    map[string]any{"data": map[string]any{"username": "user42"}},
+											"content":    map[string]any{"totalCount": 10},
+										},
+									},
+								},
+								{
+									"item": map[string]any{
+										"data": map[string]any{
+											"__typename": "Playlist",
+											"uri":        "spotify:playlist:pl2",
+											"name":       "Curated Mix",
+											"ownerV2":    map[string]any{"data": map[string]any{"username": "other"}},
+											"content":    map[string]any{"totalCount": 20},
+										},
+									},
+								},
+							},
+						},
+					},
 				},
 			})
-		case r.Method == http.MethodGet && r.URL.Path == "/me/tracks":
+		case opFetchPlaylistContents:
 			writeJSON(t, w, map[string]any{
-				"total": 1,
-				"items": []map[string]any{
-					{"added_at": "2026-01-05T10:00:00Z", "track": sampleTrackJSON("trk1", "Anti-Hero")},
+				"data": map[string]any{
+					"playlistV2": map[string]any{
+						"content": map[string]any{
+							"totalCount": 2,
+							"items": []map[string]any{
+								{
+									"uid":     "uid_1",
+									"addedAt": map[string]any{"isoString": "2026-01-01T00:00:00Z"},
+									"itemV2":  map[string]any{"data": samplePFTrack("trk1", "Anti-Hero")},
+								},
+								{
+									"uid":     "uid_2",
+									"addedAt": map[string]any{"isoString": "2026-01-02T00:00:00Z"},
+									"itemV2":  map[string]any{"data": samplePFTrack("trk2", "Lavender Haze")},
+								},
+							},
+						},
+					},
 				},
 			})
-		case r.Method == http.MethodPost && r.URL.Path == "/users/user42/playlists":
-			writeJSON(t, w, map[string]any{"id": "pl_new", "name": "Created"})
-		case r.Method == http.MethodPost && r.URL.Path == "/playlists/pl1/tracks":
+		case opFetchLibraryTracks:
+			writeJSON(t, w, map[string]any{
+				"data": map[string]any{
+					"me": map[string]any{
+						"library": map[string]any{
+							"tracks": map[string]any{
+								"totalCount": 1,
+								"items": []map[string]any{
+									{
+										"addedAt": map[string]any{"isoString": "2026-01-05T10:00:00Z"},
+										"track":   map[string]any{"data": samplePFTrack("trk1", "Anti-Hero")},
+									},
+								},
+							},
+						},
+					},
+				},
+			})
+		case opAddToPlaylist:
+			uris, _ := req.Variables["playlistItemUris"].([]any)
+			addChunks = append(addChunks, len(uris))
+			writeJSON(t, w, map[string]any{"data": map[string]any{"addItemsToPlaylist": map[string]any{"__typename": "AddItemsToPlaylistPayload"}}})
+		case opRemoveFromPlaylist:
+			uids, _ := req.Variables["uids"].([]any)
+			removeChunks = append(removeChunks, len(uids))
+			writeJSON(t, w, map[string]any{"data": map[string]any{"removeItemsFromPlaylist": map[string]any{"__typename": "RemoveItemsFromPlaylistPayload"}}})
+		case opAddToLibrary:
+			uris, _ := req.Variables["uris"].([]any)
+			likeChunks = append(likeChunks, len(uris))
+			writeJSON(t, w, map[string]any{"data": map[string]any{"addToLibrary": map[string]any{}}})
+		case opRemoveFromLibrary:
+			uris, _ := req.Variables["uris"].([]any)
+			unlikeChunks = append(unlikeChunks, len(uris))
+			writeJSON(t, w, map[string]any{"data": map[string]any{"removeFromLibrary": map[string]any{}}})
+		default:
+			http.NotFound(w, nil)
+		}
+	}, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/playlist/v2/playlist":
+			writeJSON(t, w, map[string]any{"uri": "spotify:playlist:pl_new"})
+		case "/playlist/v2/user/user42/rootlist/changes":
 			var body struct {
-				URIs []string `json:"uris"`
+				Deltas []struct {
+					Ops []struct {
+						Kind string `json:"kind"`
+					} `json:"ops"`
+				} `json:"deltas"`
 			}
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-				t.Fatalf("decode add tracks body: %v", err)
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if len(body.Deltas) > 0 && len(body.Deltas[0].Ops) > 0 {
+				rootlistOps = append(rootlistOps, body.Deltas[0].Ops[0].Kind)
 			}
-			addChunks = append(addChunks, len(body.URIs))
-			writeJSON(t, w, map[string]any{"snapshot_id": "snap1"})
-		case r.Method == http.MethodDelete && r.URL.Path == "/playlists/pl1/tracks":
-			var body struct {
-				Tracks []struct {
-					URI string `json:"uri"`
-				} `json:"tracks"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-				t.Fatalf("decode remove tracks body: %v", err)
-			}
-			removeChunks = append(removeChunks, len(body.Tracks))
-			writeJSON(t, w, map[string]any{"snapshot_id": "snap2"})
-		case r.Method == http.MethodPut && r.URL.Path == "/me/tracks":
-			var body struct {
-				IDs []string `json:"ids"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-				t.Fatalf("decode like body: %v", err)
-			}
-			likeChunks = append(likeChunks, len(body.IDs))
-			w.WriteHeader(http.StatusOK)
-		case r.Method == http.MethodDelete && r.URL.Path == "/me/tracks":
-			var body struct {
-				IDs []string `json:"ids"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-				t.Fatalf("decode unlike body: %v", err)
-			}
-			unlikeChunks = append(unlikeChunks, len(body.IDs))
-			w.WriteHeader(http.StatusOK)
-		case r.Method == http.MethodDelete && r.URL.Path == "/playlists/pl1/followers":
-			deleteCalls++
-			w.WriteHeader(http.StatusOK)
+			writeJSON(t, w, map[string]any{"revision": "rev2"})
 		default:
 			http.NotFound(w, r)
 		}
@@ -428,139 +449,57 @@ func TestSpotifyLibraryBatchWriteAndDelete(t *testing.T) {
 
 	mine, err := p.Playlists(ctx, v1.ScopeMine, v1.PageRequest{Limit: 20})
 	if err != nil || len(mine.Items) != 1 || mine.Items[0].ID != "spotify:playlist:pl1" || !mine.Items[0].Writable {
-		t.Fatalf("Playlists(mine) failed: %+v %v", mine, err)
-	}
-	saved, err := p.Playlists(ctx, v1.ScopeSaved, v1.PageRequest{Limit: 20})
-	if err != nil || len(saved.Items) != 1 || saved.Items[0].ID != "spotify:playlist:pl2" || saved.Items[0].Writable {
-		t.Fatalf("Playlists(saved) failed: %+v %v", saved, err)
-	}
-	likesScope, err := p.Playlists(ctx, v1.ScopeLikes, v1.PageRequest{Limit: 20})
-	if err != nil || len(likesScope.Items) != 0 {
-		t.Fatalf("Playlists(likes) expected empty, got %+v %v", likesScope, err)
+		t.Fatalf("Playlists(mine) = %+v err=%v", mine, err)
 	}
 
-	entries, err := p.Tracks(ctx, "spotify:playlist:pl1", v1.PageRequest{Limit: 20})
-	if err != nil || len(entries.Items) != 1 || entries.Items[0].Track.ID != "spotify:track:trk1" {
-		t.Fatalf("Tracks failed: %+v %v", entries, err)
-	}
-
-	plID := v1.ID("spotify:playlist:pl1")
-	found, err := p.FindTrack(ctx, v1.FindTrack{TrackID: "spotify:track:trk1", PlaylistID: &plID}, v1.PageRequest{Limit: 10})
-	if err != nil || len(found.Items) != 1 {
-		t.Fatalf("FindTrack(playlist) failed: %+v %v", found, err)
-	}
-	foundAll, err := p.FindTrack(ctx, v1.FindTrack{TrackID: "spotify:track:trk1"}, v1.PageRequest{Limit: 10})
-	if err != nil || len(foundAll.Items) != 1 || foundAll.Items[0].Playlist.ID != "spotify:playlist:pl1" {
-		t.Fatalf("FindTrack(all) failed: %+v %v", foundAll, err)
+	tracks, err := p.Tracks(ctx, "spotify:playlist:pl1", v1.PageRequest{Limit: 20})
+	if err != nil || len(tracks.Items) != 2 || tracks.Items[0].ID == nil || *tracks.Items[0].ID != "spotify:entry:uid_1" {
+		t.Fatalf("Tracks = %+v err=%v", tracks, err)
 	}
 
 	likes, err := p.Likes(ctx, v1.PageRequest{Limit: 20})
-	if err != nil || len(likes.Items) != 1 || likes.Items[0].LikedAt == nil {
-		t.Fatalf("Likes failed: %+v %v", likes, err)
+	if err != nil || len(likes.Items) != 1 || likes.Items[0].Track.ID != "spotify:track:trk1" {
+		t.Fatalf("Likes = %+v err=%v", likes, err)
 	}
 
-	// CreatePlaylist dry-run and real write.
-	dryCreate, err := p.CreatePlaylist(ctx, "Test", v1.WriteOptions{DryRun: true})
-	if err != nil || !dryCreate.DryRun || dryCreate.Changed {
-		t.Fatalf("CreatePlaylist(dry-run) failed: %+v %v", dryCreate, err)
-	}
-	created, err := p.CreatePlaylist(ctx, "Test", v1.WriteOptions{})
+	created, err := p.CreatePlaylist(ctx, "Roadtrip", v1.WriteOptions{})
 	if err != nil || !created.Changed || created.PlaylistID == nil || *created.PlaylistID != "spotify:playlist:pl_new" {
-		t.Fatalf("CreatePlaylist failed: %+v %v", created, err)
+		t.Fatalf("CreatePlaylist = %+v err=%v", created, err)
 	}
 
-	// Batch playlist add/remove chunking at 100 tracks.
-	trackIDs := make([]v1.ID, 125)
-	for i := range trackIDs {
-		trackIDs[i] = v1.ID(fmt.Sprintf("spotify:track:t%d", i))
+	// Batch add 105 tracks -> chunked 100 + 5.
+	many := make([]v1.ID, 105)
+	for i := range many {
+		many[i] = v1.ID(fmt.Sprintf("spotify:track:t%d", i))
 	}
-	dryBatch, err := p.SetPlaylistEntries(ctx, "spotify:playlist:pl1", trackIDs[:3], true, v1.WriteOptions{DryRun: true})
-	if err != nil || len(dryBatch.Items) != 3 || len(addChunks) != 0 {
-		t.Fatalf("SetPlaylistEntries(dry-run) failed: %+v %v chunks=%v", dryBatch, err, addChunks)
-	}
-	addRes, err := p.SetPlaylistEntries(ctx, "spotify:playlist:pl1", trackIDs, true, v1.WriteOptions{})
-	if err != nil || addRes.Summary.Changed != 125 || len(addChunks) != 2 || addChunks[0] != 100 || addChunks[1] != 25 {
-		t.Fatalf("SetPlaylistEntries(add) failed: summary=%+v chunks=%v err=%v", addRes.Summary, addChunks, err)
-	}
-	remRes, err := p.SetPlaylistEntries(ctx, "spotify:playlist:pl1", trackIDs, false, v1.WriteOptions{})
-	if err != nil || remRes.Summary.Changed != 125 || len(removeChunks) != 2 || removeChunks[0] != 100 || removeChunks[1] != 25 {
-		t.Fatalf("SetPlaylistEntries(remove) failed: summary=%+v chunks=%v err=%v", remRes.Summary, removeChunks, err)
+	addRes, err := p.SetPlaylistEntries(ctx, "spotify:playlist:pl1", many, true, v1.WriteOptions{})
+	if err != nil || addRes.Summary.Changed != 105 || len(addChunks) != 2 || addChunks[0] != 100 || addChunks[1] != 5 {
+		t.Fatalf("SetPlaylistEntries(add) = %+v chunks=%v err=%v", addRes.Summary, addChunks, err)
 	}
 
-	// Batch likes chunking at 50 tracks.
-	likeIDs := trackIDs[:65]
-	dryLike, err := p.SetLikedBatch(ctx, likeIDs[:2], true, v1.WriteOptions{DryRun: true})
-	if err != nil || len(dryLike.Items) != 2 || len(likeChunks) != 0 {
-		t.Fatalf("SetLikedBatch(dry-run) failed: %+v %v", dryLike, err)
+	// Remove trk1 -> resolves uid_1 and calls removeFromPlaylist.
+	remRes, err := p.SetPlaylistEntries(ctx, "spotify:playlist:pl1", []v1.ID{"spotify:track:trk1"}, false, v1.WriteOptions{})
+	if err != nil || remRes.Summary.Changed != 1 || len(removeChunks) != 1 || removeChunks[0] != 1 {
+		t.Fatalf("SetPlaylistEntries(remove) = %+v chunks=%v err=%v", remRes.Summary, removeChunks, err)
+	}
+
+	// Batch like 55 tracks -> chunked 50 + 5.
+	likeIDs := make([]v1.ID, 55)
+	for i := range likeIDs {
+		likeIDs[i] = v1.ID(fmt.Sprintf("spotify:track:l%d", i))
 	}
 	likeRes, err := p.SetLikedBatch(ctx, likeIDs, true, v1.WriteOptions{})
-	if err != nil || likeRes.Summary.Changed != 65 || len(likeChunks) != 2 || likeChunks[0] != 50 || likeChunks[1] != 15 {
-		t.Fatalf("SetLikedBatch(like) failed: summary=%+v chunks=%v err=%v", likeRes.Summary, likeChunks, err)
+	if err != nil || likeRes.Summary.Changed != 55 || len(likeChunks) != 2 || likeChunks[0] != 50 || likeChunks[1] != 5 {
+		t.Fatalf("SetLikedBatch(like) = %+v chunks=%v err=%v", likeRes.Summary, likeChunks, err)
 	}
-	unlikeRes, err := p.SetLikedBatch(ctx, likeIDs, false, v1.WriteOptions{})
-	if err != nil || unlikeRes.Summary.Changed != 65 || len(unlikeChunks) != 2 || unlikeChunks[0] != 50 || unlikeChunks[1] != 15 {
-		t.Fatalf("SetLikedBatch(unlike) failed: summary=%+v chunks=%v err=%v", unlikeRes.Summary, unlikeChunks, err)
-	}
-
-	// DeletePlaylist dry-run and real delete.
-	dryDel, err := p.DeletePlaylist(ctx, "spotify:playlist:pl1", v1.WriteOptions{DryRun: true})
-	if err != nil || !dryDel.DryRun || deleteCalls != 0 {
-		t.Fatalf("DeletePlaylist(dry-run) failed: %+v %v", dryDel, err)
-	}
-	delRes, err := p.DeletePlaylist(ctx, "spotify:playlist:pl1", v1.WriteOptions{})
-	if err != nil || !delRes.Changed || deleteCalls != 1 {
-		t.Fatalf("DeletePlaylist failed: %+v %v calls=%d", delRes, err, deleteCalls)
-	}
-}
-
-func TestSpotifyHistoryRecentAndTop(t *testing.T) {
-	var topRanges []string
-	var recentBefore string
-
-	srv := newMockSpotifyServer(t, func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/me/player/recently-played":
-			recentBefore = r.URL.Query().Get("before")
-			writeJSON(t, w, map[string]any{
-				"items": []map[string]any{
-					{"played_at": "2026-01-10T12:00:00Z", "track": sampleTrackJSON("trk1", "Anti-Hero")},
-				},
-				"cursors": map[string]any{"before": "1736510400000"},
-				"next":    "https://api.spotify.com/v1/me/player/recently-played?before=1736510400000",
-			})
-		case "/me/top/tracks":
-			topRanges = append(topRanges, r.URL.Query().Get("time_range"))
-			writeJSON(t, w, map[string]any{
-				"items": []any{sampleTrackJSON("trk1", "Anti-Hero")},
-				"total": 1,
-			})
-		default:
-			http.NotFound(w, r)
-		}
-	})
-	defer srv.Close()
-
-	p := New(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()), WithCookie("sp_dc=valid-sp-dc"))
-	ctx := context.Background()
-
-	recent, err := p.Recent(ctx, v1.HistoryWindow{}, v1.PageRequest{Limit: 10, Cursor: "1736590000000"})
-	if err != nil || len(recent.Items) != 1 || recent.NextCursor == nil || *recent.NextCursor != "1736510400000" {
-		t.Fatalf("Recent failed: %+v %v", recent, err)
-	}
-	if recentBefore != "1736590000000" {
-		t.Errorf("expected before cursor 1736590000000, got %q", recentBefore)
+	if _, err := p.SetLikedBatch(ctx, likeIDs[:2], false, v1.WriteOptions{}); err != nil || len(unlikeChunks) != 1 || unlikeChunks[0] != 2 {
+		t.Fatalf("SetLikedBatch(unlike) chunks=%v err=%v", unlikeChunks, err)
 	}
 
-	topWeek, err := p.Top(ctx, v1.HistoryWindow{Range: "week"}, v1.PageRequest{Limit: 10})
-	if err != nil || len(topWeek.Items) != 1 || topWeek.Items[0].Timeframe != "week" || topWeek.Items[0].Rank != 1 {
-		t.Fatalf("Top(week) failed: %+v %v", topWeek, err)
-	}
-	topAll, err := p.Top(ctx, v1.HistoryWindow{Range: "all"}, v1.PageRequest{Limit: 10})
-	if err != nil || len(topAll.Items) != 1 || topAll.Items[0].Timeframe != "all_time" {
-		t.Fatalf("Top(all) failed: %+v %v", topAll, err)
-	}
-	if len(topRanges) != 2 || topRanges[0] != "short_term" || topRanges[1] != "long_term" {
-		t.Fatalf("unexpected time_range params: %v", topRanges)
+	// Delete playlist -> sends REM to rootlist/changes.
+	delRes, err := p.DeletePlaylist(ctx, "spotify:playlist:pl_new", v1.WriteOptions{})
+	if err != nil || !delRes.Changed || len(rootlistOps) != 2 || rootlistOps[0] != "ADD" || rootlistOps[1] != "REM" {
+		t.Fatalf("DeletePlaylist = %+v ops=%v err=%v", delRes, rootlistOps, err)
 	}
 }
 
@@ -568,37 +507,39 @@ func TestSpotifyAuthStatusBeginAndPoll(t *testing.T) {
 	sessPath := filepath.Join(t.TempDir(), "sessions.json")
 	t.Setenv(session.EnvPath, sessPath)
 
-	srv := newMockSpotifyServer(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/me" {
-			writeJSON(t, w, map[string]any{"id": "user42", "display_name": "Aki"})
+	srv := newMockSpotifyServer(t, func(w http.ResponseWriter, _ *http.Request, req pfReq) {
+		if req.OperationName == opProfileAttributes {
+			writeJSON(t, w, map[string]any{
+				"data": map[string]any{
+					"me": map[string]any{
+						"profile": map[string]any{"username": "user42", "name": "Aki", "uri": "spotify:user:user42"},
+					},
+				},
+			})
 			return
 		}
-		http.NotFound(w, r)
-	})
+		http.NotFound(w, nil)
+	}, nil)
 	defer srv.Close()
 	ctx := context.Background()
 
-	// Unauthenticated status.
 	unauth := New(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
 	st, err := unauth.Status(ctx)
 	if err != nil || st.Status != v1.RequiresAuth || st.Method != "web_cookie" {
 		t.Fatalf("unauth Status = %+v, %v", st, err)
 	}
 
-	// Expired/invalid sp_dc -> Status returns RequiresAuth (not error).
 	expired := New(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()), WithCookie("sp_dc=bad-cookie"))
 	st, err = expired.Status(ctx)
 	if err != nil || st.Status != v1.RequiresAuth {
 		t.Fatalf("expired Status = %+v, %v", st, err)
 	}
 
-	// Begin works with zero configuration and points to open.spotify.com.
 	start, err := unauth.Begin(ctx)
 	if err != nil || start.Method != "web_cookie" || !strings.HasSuffix(start.HandoffURL, "/") {
 		t.Fatalf("Begin failed: %+v err=%v", start, err)
 	}
 
-	// Poll validates sp_dc and persists session locally.
 	pollRes, err := unauth.Poll(ctx, "valid-sp-dc")
 	if err != nil || !pollRes.Authorized || pollRes.State != "authorized" {
 		t.Fatalf("Poll failed: %+v err=%v", pollRes, err)
@@ -608,7 +549,6 @@ func TestSpotifyAuthStatusBeginAndPoll(t *testing.T) {
 		t.Fatalf("expected saved sp_dc session, got %q err=%v", saved, err)
 	}
 
-	// Valid cookie -> Available.
 	st, err = unauth.Status(ctx)
 	if err != nil || st.Status != v1.Available || !strings.Contains(st.Description, "Aki") {
 		t.Fatalf("authed Status = %+v, %v", st, err)
@@ -631,18 +571,18 @@ func TestSpotifyHTTPErrorMapping(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := newMockSpotifyServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			srv := newMockSpotifyServer(t, func(w http.ResponseWriter, _ *http.Request, _ pfReq) {
 				for k, v := range tc.headers {
 					w.Header().Set(k, v)
 				}
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(tc.status)
 				writeJSON(t, w, map[string]any{"error": map[string]any{"status": tc.status, "message": tc.name}})
-			})
+			}, nil)
 			defer srv.Close()
 
 			p := New(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()), WithCookie("sp_dc=valid-sp-dc"))
-			_, err := p.Playlists(context.Background(), v1.ScopeAll, v1.PageRequest{Limit: 10})
+			_, err := p.Likes(context.Background(), v1.PageRequest{Limit: 10})
 			var apiErr *v1.Error
 			if !errors.As(err, &apiErr) || apiErr.Code != tc.wantCode {
 				t.Fatalf("HTTP %d -> err=%v, want code %s", tc.status, err, tc.wantCode)

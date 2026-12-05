@@ -1,10 +1,8 @@
 package spotify
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,81 +12,6 @@ import (
 
 	v1 "github.com/aki-colt/music-cli/api/v1"
 )
-
-type spArtist struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-}
-
-type spAlbum struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	ReleaseDate string `json:"release_date"`
-}
-
-type spTrack struct {
-	ID         string     `json:"id"`
-	Name       string     `json:"name"`
-	DurationMS int64      `json:"duration_ms"`
-	Artists    []spArtist `json:"artists"`
-	Album      *spAlbum   `json:"album"`
-	IsLocal    bool       `json:"is_local"`
-}
-
-func (t spTrack) toTrack() v1.Track {
-	artists := make([]v1.NameRef, 0, len(t.Artists))
-	for _, a := range t.Artists {
-		var refID *v1.ID
-		if a.ID != "" {
-			id := v1.ID(fmt.Sprintf("%s:artist:%s", ProviderID, a.ID))
-			refID = &id
-		}
-		artists = append(artists, v1.NameRef{ID: refID, Name: a.Name})
-	}
-
-	var album *v1.NameRef
-	var releaseDate *string
-	if t.Album != nil {
-		if t.Album.Name != "" {
-			var aid *v1.ID
-			if t.Album.ID != "" {
-				id := v1.ID(fmt.Sprintf("%s:album:%s", ProviderID, t.Album.ID))
-				aid = &id
-			}
-			album = &v1.NameRef{ID: aid, Name: t.Album.Name}
-		}
-		if d := strings.TrimSpace(t.Album.ReleaseDate); d != "" {
-			releaseDate = &d
-		}
-	}
-
-	var dur *int64
-	if t.DurationMS > 0 {
-		ms := t.DurationMS
-		dur = &ms
-	}
-
-	return v1.Track{
-		ID:          v1.ID(fmt.Sprintf("%s:track:%s", ProviderID, t.ID)),
-		Title:       t.Name,
-		Artists:     artists,
-		Album:       album,
-		DurationMS:  dur,
-		ReleaseDate: releaseDate,
-	}
-}
-
-type pathfinderSearchResponse struct {
-	Data struct {
-		SearchV2 struct {
-			TracksV2 pathfinderTrackConn `json:"tracksV2"`
-			Tracks   pathfinderTrackConn `json:"tracks"`
-		} `json:"searchV2"`
-	} `json:"data"`
-	Errors []struct {
-		Message string `json:"message"`
-	} `json:"errors"`
-}
 
 type pathfinderTrackConn struct {
 	TotalCount int `json:"totalCount"`
@@ -100,11 +23,15 @@ type pathfinderTrackConn struct {
 }
 
 type pathfinderTrack struct {
+	ID       string `json:"id"`
 	URI      string `json:"uri"`
 	Name     string `json:"name"`
 	Duration struct {
 		TotalMilliseconds int64 `json:"totalMilliseconds"`
 	} `json:"duration"`
+	TrackDuration struct {
+		TotalMilliseconds int64 `json:"totalMilliseconds"`
+	} `json:"trackDuration"`
 	Artists struct {
 		Items []struct {
 			URI     string `json:"uri"`
@@ -113,19 +40,48 @@ type pathfinderTrack struct {
 			} `json:"profile"`
 		} `json:"items"`
 	} `json:"artists"`
+	FirstArtist struct {
+		Items []struct {
+			URI     string `json:"uri"`
+			Profile struct {
+				Name string `json:"name"`
+			} `json:"profile"`
+		} `json:"items"`
+	} `json:"firstArtist"`
+	OtherArtists struct {
+		Items []struct {
+			URI     string `json:"uri"`
+			Profile struct {
+				Name string `json:"name"`
+			} `json:"profile"`
+		} `json:"items"`
+	} `json:"otherArtists"`
 	AlbumOfTrack struct {
 		URI  string `json:"uri"`
 		Name string `json:"name"`
+		Date *struct {
+			ISOString string `json:"isoString"`
+			Year      int    `json:"year"`
+		} `json:"date"`
 	} `json:"albumOfTrack"`
 }
 
 func (t pathfinderTrack) toTrack() (v1.Track, bool) {
-	nativeID := uriLastSegment(t.URI)
+	nativeID := strings.TrimSpace(t.ID)
+	if nativeID == "" {
+		nativeID = uriLastSegment(t.URI)
+	}
 	if nativeID == "" || strings.TrimSpace(t.Name) == "" {
 		return v1.Track{}, false
 	}
-	artists := make([]v1.NameRef, 0, len(t.Artists.Items))
-	for _, a := range t.Artists.Items {
+
+	rawArtists := t.Artists.Items
+	if len(rawArtists) == 0 {
+		rawArtists = append(rawArtists, t.FirstArtist.Items...)
+		rawArtists = append(rawArtists, t.OtherArtists.Items...)
+	}
+	artists := make([]v1.NameRef, 0, len(rawArtists))
+	for _, a := range rawArtists {
 		name := strings.TrimSpace(a.Profile.Name)
 		if name == "" {
 			continue
@@ -137,7 +93,9 @@ func (t pathfinderTrack) toTrack() (v1.Track, bool) {
 		}
 		artists = append(artists, v1.NameRef{ID: aid, Name: name})
 	}
+
 	var album *v1.NameRef
+	var releaseDate *string
 	if strings.TrimSpace(t.AlbumOfTrack.Name) != "" {
 		var alID *v1.ID
 		if raw := uriLastSegment(t.AlbumOfTrack.URI); raw != "" {
@@ -146,18 +104,41 @@ func (t pathfinderTrack) toTrack() (v1.Track, bool) {
 		}
 		album = &v1.NameRef{ID: alID, Name: strings.TrimSpace(t.AlbumOfTrack.Name)}
 	}
-	var dur *int64
-	if t.Duration.TotalMilliseconds > 0 {
-		ms := t.Duration.TotalMilliseconds
-		dur = &ms
+	if t.AlbumOfTrack.Date != nil {
+		if d := formatISODate(t.AlbumOfTrack.Date.ISOString); d != "" {
+			releaseDate = &d
+		} else if t.AlbumOfTrack.Date.Year > 0 {
+			y := strconv.Itoa(t.AlbumOfTrack.Date.Year)
+			releaseDate = &y
+		}
 	}
+
+	ms := t.Duration.TotalMilliseconds
+	if ms <= 0 {
+		ms = t.TrackDuration.TotalMilliseconds
+	}
+	var dur *int64
+	if ms > 0 {
+		val := ms
+		dur = &val
+	}
+
 	return v1.Track{
-		ID:         v1.ID(fmt.Sprintf("%s:track:%s", ProviderID, nativeID)),
-		Title:      strings.TrimSpace(t.Name),
-		Artists:    artists,
-		Album:      album,
-		DurationMS: dur,
+		ID:          v1.ID(fmt.Sprintf("%s:track:%s", ProviderID, nativeID)),
+		Title:       strings.TrimSpace(t.Name),
+		Artists:     artists,
+		Album:       album,
+		DurationMS:  dur,
+		ReleaseDate: releaseDate,
 	}, true
+}
+
+func formatISODate(iso string) string {
+	s := strings.TrimSpace(iso)
+	if len(s) >= 10 {
+		return s[:10]
+	}
+	return s
 }
 
 func uriLastSegment(uri string) string {
@@ -184,73 +165,30 @@ func (p *Provider) Search(ctx context.Context, query v1.TrackSearchQuery, page v
 	}
 	limit := clampLimit(page.Limit, 20, 50)
 
-	payload, err := json.Marshal(map[string]any{
-		"operationName": webSearchOperation,
-		"variables": map[string]any{
-			"searchTerm":                    q,
-			"offset":                        offset,
-			"limit":                         limit,
-			"numberOfTopResults":            5,
-			"includeAudiobooks":             false,
-			"includeArtistHasConcertsField": false,
-			"includePreReleases":            true,
-			"includeAuthors":                false,
-		},
-		"extensions": map[string]any{
-			"persistedQuery": map[string]any{
-				"version":    1,
-				"sha256Hash": webSearchPersistedID,
-			},
-		},
-	})
+	var result struct {
+		SearchV2 struct {
+			TracksV2 pathfinderTrackConn `json:"tracksV2"`
+			Tracks   pathfinderTrackConn `json:"tracks"`
+		} `json:"searchV2"`
+	}
+	err = p.doPathfinder(ctx, false, opSearchDesktop, hashSearchDesktop, map[string]any{
+		"searchTerm":                    q,
+		"offset":                        offset,
+		"limit":                         limit,
+		"numberOfTopResults":            5,
+		"includeAudiobooks":             false,
+		"includeArtistHasConcertsField": false,
+		"includePreReleases":            true,
+		"includeAuthors":                false,
+	}, &result)
 	if err != nil {
-		return v1.Page[v1.Track]{}, &v1.Error{Code: v1.InternalCode, Message: err.Error(), Details: map[string]any{"provider": ProviderID}}
+		return v1.Page[v1.Track]{}, err
 	}
 
-	endpoint := strings.TrimRight(p.partnerBaseURL, "/") + "/pathfinder/v2/query"
-	var result pathfinderSearchResponse
-	for attempt := 0; attempt < 2; attempt++ {
-		auth, err := p.ensureWebPlayerAuth(ctx, false)
-		if err != nil {
-			return v1.Page[v1.Track]{}, err
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-		if err != nil {
-			return v1.Page[v1.Track]{}, &v1.Error{Code: v1.InternalCode, Message: err.Error(), Details: map[string]any{"provider": ProviderID}}
-		}
-		p.setWebPlayerAuthHeaders(req, auth)
-		req.Header.Set("Content-Type", "application/json;charset=UTF-8")
-
-		resp, err := p.httpClient.Do(req)
-		if err != nil {
-			return v1.Page[v1.Track]{}, &v1.Error{Code: v1.UpstreamCode, Message: fmt.Sprintf("spotify search failed: %v", err), Details: map[string]any{"provider": ProviderID}}
-		}
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-		_ = resp.Body.Close()
-		if readErr != nil {
-			return v1.Page[v1.Track]{}, &v1.Error{Code: v1.UpstreamCode, Message: "failed to read spotify search response", Details: map[string]any{"provider": ProviderID}}
-		}
-		if (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) && attempt == 0 {
-			p.invalidateWebPlayerAuth()
-			continue
-		}
-		if resp.StatusCode >= 400 {
-			return v1.Page[v1.Track]{}, mapHTTPError(resp, body, "/pathfinder/v2/query")
-		}
-		if err := json.Unmarshal(body, &result); err != nil {
-			return v1.Page[v1.Track]{}, &v1.Error{Code: v1.UpstreamCode, Message: "could not decode spotify search response", Details: map[string]any{"provider": ProviderID}}
-		}
-		break
-	}
-
-	conn := result.Data.SearchV2.TracksV2
+	conn := result.SearchV2.TracksV2
 	if len(conn.Items) == 0 {
-		conn = result.Data.SearchV2.Tracks
+		conn = result.SearchV2.Tracks
 	}
-	if len(conn.Items) == 0 && len(result.Errors) > 0 && result.Errors[0].Message != "" {
-		return v1.Page[v1.Track]{}, &v1.Error{Code: v1.UpstreamCode, Message: result.Errors[0].Message, Details: map[string]any{"provider": ProviderID}}
-	}
-
 	items := make([]v1.Track, 0, len(conn.Items))
 	for _, entry := range conn.Items {
 		var raw *pathfinderTrack
@@ -274,41 +212,33 @@ func (p *Provider) Search(ctx context.Context, query v1.TrackSearchQuery, page v
 	}
 
 	var next *string
-	if len(items) > 0 && (conn.TotalCount == 0 && len(items) == limit || offset+len(items) < conn.TotalCount) {
+	if len(items) > 0 && ((conn.TotalCount == 0 && len(items) == limit) || offset+len(items) < conn.TotalCount) {
 		token := strconv.Itoa(offset + len(items))
 		next = &token
 	}
 	return v1.NewPage(items, next), nil
 }
 
-// Track retrieves track metadata. Authenticated sessions query /v1/tracks/{id};
-// anonymous calls (or rate-limited Web API calls) fall back to Spotify's public embed page.
+// Track retrieves full track metadata via Pathfinder getTrack, falling back to
+// Spotify's public embed page if Pathfinder is unavailable.
 func (p *Provider) Track(ctx context.Context, id v1.ID) (v1.TrackDetails, error) {
 	native, err := parseSpotifyID(id, v1.TrackKind)
 	if err != nil {
 		return v1.TrackDetails{}, err
 	}
 
-	if p.hasSession() {
-		var track spTrack
-		err := p.doJSON(ctx, http.MethodGet, "/tracks/"+url.PathEscape(native), nil, nil, &track)
-		if err == nil {
-			if track.ID == "" {
-				return v1.TrackDetails{}, &v1.Error{
-					Code:    v1.NotFoundCode,
-					Message: "track not found",
-					Details: map[string]any{"track_id": id},
-				}
-			}
+	var resp struct {
+		TrackUnion pathfinderTrack `json:"trackUnion"`
+	}
+	if err := p.doPathfinder(ctx, false, opGetTrack, hashGetTrack, map[string]any{
+		"uri": "spotify:track:" + native,
+	}, &resp); err == nil {
+		if tr, ok := resp.TrackUnion.toTrack(); ok {
 			return v1.TrackDetails{
-				Track:      track.toTrack(),
+				Track:      tr,
 				Categories: v1.NewLookup[v1.Category](v1.Unsupported),
 				Variants:   v1.NewLookup[v1.Track](v1.Unsupported),
 			}, nil
-		}
-		var apiErr *v1.Error
-		if !errors.As(err, &apiErr) || apiErr.Code != v1.RateLimitedCode {
-			return v1.TrackDetails{}, err
 		}
 	}
 
@@ -406,12 +336,8 @@ func (p *Provider) fetchEmbedTrack(ctx context.Context, id v1.ID, native string)
 	}
 	var rel *string
 	if ent.ReleaseDate != nil {
-		iso := strings.TrimSpace(ent.ReleaseDate.ISOString)
-		if len(iso) >= 10 {
-			d := iso[:10]
+		if d := formatISODate(ent.ReleaseDate.ISOString); d != "" {
 			rel = &d
-		} else if iso != "" {
-			rel = &iso
 		}
 	}
 	return v1.TrackDetails{

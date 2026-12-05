@@ -4,16 +4,33 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 
 	v1 "github.com/aki-colt/music-cli/api/v1"
 	"github.com/aki-colt/music-cli/internal/session"
 )
 
-type spUserProfile struct {
-	ID          string `json:"id"`
-	DisplayName string `json:"display_name"`
+type pfProfileResp struct {
+	Me struct {
+		Profile struct {
+			Username string `json:"username"`
+			Name     string `json:"name"`
+			URI      string `json:"uri"`
+		} `json:"profile"`
+	} `json:"me"`
+}
+
+func (p *Provider) fetchProfile(ctx context.Context) (username, displayName string, err error) {
+	var resp pfProfileResp
+	if err := p.doPathfinder(ctx, true, opProfileAttributes, hashProfileAttributes, nil, &resp); err != nil {
+		return "", "", err
+	}
+	username = strings.TrimSpace(resp.Me.Profile.Username)
+	if username == "" {
+		username = uriLastSegment(resp.Me.Profile.URI)
+	}
+	displayName = strings.TrimSpace(resp.Me.Profile.Name)
+	return username, displayName, nil
 }
 
 func (p *Provider) Status(ctx context.Context) (v1.AuthState, error) {
@@ -26,8 +43,8 @@ func (p *Provider) Status(ctx context.Context) (v1.AuthState, error) {
 		}, nil
 	}
 
-	var profile spUserProfile
-	if err := p.doJSON(ctx, http.MethodGet, "/me", nil, nil, &profile); err != nil {
+	username, name, err := p.fetchProfile(ctx)
+	if err != nil {
 		var apiErr *v1.Error
 		if errors.As(err, &apiErr) && apiErr.Code == v1.AuthRequiredCode {
 			return v1.AuthState{
@@ -39,7 +56,7 @@ func (p *Provider) Status(ctx context.Context) (v1.AuthState, error) {
 		}
 		return v1.AuthState{}, err
 	}
-	if profile.ID == "" {
+	if username == "" {
 		return v1.AuthState{
 			Provider:    ProviderID,
 			Status:      v1.RequiresAuth,
@@ -48,16 +65,16 @@ func (p *Provider) Status(ctx context.Context) (v1.AuthState, error) {
 		}, nil
 	}
 
-	p.cacheUserID(profile.ID)
-	label := profile.DisplayName
+	p.cacheUserID(username)
+	label := name
 	if label == "" {
-		label = profile.ID
+		label = username
 	}
 	return v1.AuthState{
 		Provider:    ProviderID,
 		Status:      v1.Available,
 		Method:      "web_cookie",
-		Description: fmt.Sprintf("signed in as %s (%s)", label, profile.ID),
+		Description: fmt.Sprintf("signed in as %s (%s)", label, username),
 	}, nil
 }
 
@@ -72,7 +89,7 @@ func (p *Provider) Begin(context.Context) (v1.AuthorizationStart, error) {
 }
 
 // Poll validates a user-provided sp_dc cookie value (or "sp_dc=..." string)
-// against Spotify's Web Player token exchange and persists it locally.
+// against Spotify's Web Player Pathfinder profileAttributes and persists it locally.
 func (p *Provider) Poll(ctx context.Context, key string) (v1.AuthPollResult, error) {
 	spDC := extractSPDC(key)
 	if spDC == "" {
@@ -87,13 +104,13 @@ func (p *Provider) Poll(ctx context.Context, key string) (v1.AuthPollResult, err
 	p.cookie = "sp_dc=" + spDC
 	p.invalidateWebPlayerAuth()
 
-	var profile spUserProfile
-	if err := p.doJSON(ctx, http.MethodGet, "/me", nil, nil, &profile); err != nil {
+	username, _, err := p.fetchProfile(ctx)
+	if err != nil {
 		p.cookie = prevCookie
 		p.invalidateWebPlayerAuth()
 		return v1.AuthPollResult{}, err
 	}
-	if profile.ID == "" {
+	if username == "" {
 		p.cookie = prevCookie
 		p.invalidateWebPlayerAuth()
 		return v1.AuthPollResult{}, &v1.Error{
@@ -103,7 +120,7 @@ func (p *Provider) Poll(ctx context.Context, key string) (v1.AuthPollResult, err
 		}
 	}
 
-	p.cacheUserID(profile.ID)
+	p.cacheUserID(username)
 	if err := session.Save(ProviderID, p.cookie); err != nil {
 		return v1.AuthPollResult{}, &v1.Error{
 			Code:    v1.InternalCode,
@@ -115,7 +132,7 @@ func (p *Provider) Poll(ctx context.Context, key string) (v1.AuthPollResult, err
 		Provider:    ProviderID,
 		State:       "authorized",
 		Authorized:  true,
-		Description: fmt.Sprintf("session saved locally for %s", profile.ID),
+		Description: fmt.Sprintf("session saved locally for %s", username),
 	}, nil
 }
 
@@ -128,19 +145,19 @@ func (p *Provider) currentUserID(ctx context.Context) (string, error) {
 	}
 	p.userMu.Unlock()
 
-	var profile spUserProfile
-	if err := p.doJSON(ctx, http.MethodGet, "/me", nil, nil, &profile); err != nil {
+	username, _, err := p.fetchProfile(ctx)
+	if err != nil {
 		return "", err
 	}
-	if profile.ID == "" {
+	if username == "" {
 		return "", &v1.Error{
 			Code:    v1.AuthRequiredCode,
 			Message: "spotify user profile unavailable",
 			Details: map[string]any{"provider": ProviderID},
 		}
 	}
-	p.cacheUserID(profile.ID)
-	return profile.ID, nil
+	p.cacheUserID(username)
+	return username, nil
 }
 
 func (p *Provider) cacheUserID(uid string) {

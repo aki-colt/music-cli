@@ -18,14 +18,14 @@ const (
 
 	EnvCookie = "MUSIC_CLI_SPOTIFY_COOKIE"
 
-	defaultAPIBaseURL         = "https://api.spotify.com/v1"
 	defaultOpenBaseURL        = "https://open.spotify.com"
 	defaultClientTokenBaseURL = "https://clienttoken.spotify.com"
 	defaultPartnerBaseURL     = "https://api-partner.spotify.com"
+	defaultSpclientBaseURL    = "https://spclient.wg.spotify.com"
 )
 
-// Compile-time checks verifying the honest Spotify capability matrix.
-// Discovery (track.related), Recommender (track.recommend), Categories,
+// Compile-time checks verifying the honest Spotify Web Player capability matrix.
+// Discovery (track.related), Recommender (track.recommend), Categories, History,
 // and Taste are intentionally omitted so Registry.Inspect reports them as unsupported.
 var (
 	_ provider.Provider           = (*Provider)(nil)
@@ -36,7 +36,6 @@ var (
 	_ provider.LibraryWriter      = (*Provider)(nil)
 	_ provider.BatchLibraryWriter = (*Provider)(nil)
 	_ provider.PlaylistDeleter    = (*Provider)(nil)
-	_ provider.History            = (*Provider)(nil)
 	_ provider.Auth               = (*Provider)(nil)
 	_ provider.AuthPoller         = (*Provider)(nil)
 )
@@ -48,10 +47,10 @@ type Option func(*Provider)
 func WithBaseURL(baseURL string) Option {
 	return func(p *Provider) {
 		if clean := strings.TrimRight(strings.TrimSpace(baseURL), "/"); clean != "" {
-			p.baseURL = clean
 			p.openBaseURL = clean
 			p.clientTokenBaseURL = clean
 			p.partnerBaseURL = clean
+			p.spclientBaseURL = clean
 		}
 	}
 }
@@ -72,13 +71,14 @@ func WithCookie(cookie string) Option {
 	}
 }
 
-// Provider implements music-cli/provider interfaces via Spotify's Web Player channel.
-// No Spotify Developer App or OAuth client registration is required.
+// Provider implements music-cli/provider interfaces via Spotify's Web Player channel
+// (Pathfinder GraphQL + spclient playlist/v2). No Spotify Developer App or OAuth
+// client registration is required.
 type Provider struct {
-	baseURL            string
 	openBaseURL        string
 	clientTokenBaseURL string
 	partnerBaseURL     string
+	spclientBaseURL    string
 	httpClient         *http.Client
 	cookie             string
 
@@ -93,10 +93,10 @@ type Provider struct {
 // New creates a Spotify Provider with functional options.
 func New(opts ...Option) *Provider {
 	p := &Provider{
-		baseURL:            defaultAPIBaseURL,
 		openBaseURL:        defaultOpenBaseURL,
 		clientTokenBaseURL: defaultClientTokenBaseURL,
 		partnerBaseURL:     defaultPartnerBaseURL,
+		spclientBaseURL:    defaultSpclientBaseURL,
 		httpClient:         defaultHTTPClient(),
 	}
 	for _, opt := range opts {
@@ -128,7 +128,7 @@ func (p *Provider) hasSession() bool {
 
 // CapabilityStatus reports dynamic auth requirements.
 // Catalog search and track details work anonymously via the Web Player channel;
-// account-scoped library and history operations require an sp_dc cookie.
+// account-scoped library operations require an sp_dc cookie.
 func (p *Provider) CapabilityStatus(context.Context) (map[v1.Capability]v1.Status, error) {
 	if p.hasSession() {
 		return nil, nil
@@ -140,8 +140,6 @@ func (p *Provider) CapabilityStatus(context.Context) (map[v1.Capability]v1.Statu
 		v1.PlaylistDelete: v1.RequiresAuth,
 		v1.LikesRead:      v1.RequiresAuth,
 		v1.LikesWrite:     v1.RequiresAuth,
-		v1.HistoryRecent:  v1.RequiresAuth,
-		v1.HistoryTop:     v1.RequiresAuth,
 	}, nil
 }
 
