@@ -18,6 +18,8 @@ import (
 )
 
 const (
+	// Public WeChat OAuth AppID embedded in QQ Music's official web login page (y.qq.com);
+	// not a private credential or user secret.
 	qqWXAppID       = "wx48db31d50e334801"
 	qqWXRedirectURI = "https://y.qq.com/portal/wx_redirect.html?login_type=2&surl=https://y.qq.com/"
 )

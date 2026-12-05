@@ -9,6 +9,7 @@ import (
 	"github.com/aki-colt/music-cli/internal/memory"
 	"github.com/aki-colt/music-cli/internal/provider/netease"
 	"github.com/aki-colt/music-cli/internal/provider/qq"
+	"github.com/aki-colt/music-cli/internal/provider/spotify"
 	"github.com/aki-colt/music-cli/provider"
 )
 
@@ -19,6 +20,7 @@ func main() {
 	reg, _ := provider.NewRegistry(
 		netease.NewFromEnv(),
 		qq.NewFromEnv(),
+		spotify.NewFromEnv(),
 	)
 	mem := memory.NewLazyFromEnv()
 	defer func() { _ = mem.Close() }()
