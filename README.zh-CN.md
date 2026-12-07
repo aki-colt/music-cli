@@ -9,7 +9,7 @@
 - **Agent-First**：纯命令行工具，原生提供结构化 JSON（`--json`）、确定性退出码与错误码、`--dry-run` 预演、`--stdin` 批量管道、`music guide` 与全命令独立 `--help`。
 - **不下载音频，直连平台**：所有曲目都留在你原本使用的音乐平台中，搜索、推荐、点喜欢和加歌单全部直接作用于平台账号。
 - **两大顶层命名空间，边界零歧义**：
-  - `platform`：所有远端音乐平台操作（首发目标：**网易云 `netease`** [已真网验证]、**QQ 音乐 `qq`**、**Spotify `spotify`**）。
+  - `platform`：远端音乐平台操作，已全量实机验证 **6 大平台**（**网易云 `netease`**、**QQ 音乐 `qq`**、**Spotify `spotify`**、**YouTube Music `ytmusic`**、**Bilibili `bilibili`**、**Subsonic / Navidrome `subsonic`**），全部免开发者应用开箱即用。
   - `memory`：本地/外置数据库认知层，只存曲目元数据快照、多维标签（`namespace:value`）和推荐反馈，绝不存音频。
 
 ## 构建和运行
@@ -18,7 +18,13 @@
 
 - `MUSIC_CLI_DB_DRIVER`：`sqlite`（默认）| `postgres` | `mysql`（兼容 MariaDB）
 - `MUSIC_CLI_DB_DSN` / `MUSIC_CLI_DB`：数据库连接串或本地 SQLite 路径（默认 `$XDG_DATA_HOME/music-cli/memory.db`）
-- `MUSIC_CLI_NETEASE_COOKIE`：可选网易云 Cookie（未设置时自动读取扫码后保存在 `~/.config/music-cli/sessions.json` 的会话）
+- **平台会话配置**（均可通过 `platform auth begin` / `poll` 以 `0600` 权限落盘至 `~/.config/music-cli/sessions.json`，也支持环境变量覆盖）：
+  - `netease`：桌面扫码登录（`platform auth begin --provider netease`）或 `MUSIC_CLI_NETEASE_COOKIE`
+  - `qq`：微信扫码登录（`platform auth begin --provider qq`）或 `MUSIC_CLI_QQ_COOKIE`
+  - `spotify`：纯 Web Player 通道——搜歌/详情免登录可用；个人歌单与红心通过浏览器 `sp_dc` Cookie（`platform auth poll <sp_dc> --provider spotify` 或 `MUSIC_CLI_SPOTIFY_COOKIE`）
+  - `ytmusic`：浏览器 Cookie（含 `SAPISID` / `__Secure-3PAPISID`），通过 `platform auth poll <cookie> --provider ytmusic` 或 `MUSIC_CLI_YTMUSIC_COOKIE`
+  - `bilibili`：官方 Passport 扫码登录（`platform auth begin --provider bilibili`）或 `MUSIC_CLI_BILIBILI_COOKIE`
+  - `subsonic`：自托管服务凭据，通过 `platform auth poll "<url>|<user>|<password>" --provider subsonic` 或 `MUSIC_CLI_SUBSONIC_URL` / `MUSIC_CLI_SUBSONIC_USER` / `MUSIC_CLI_SUBSONIC_PASSWORD`
 
 ```sh
 go install github.com/aki-colt/music-cli/cmd/music@latest

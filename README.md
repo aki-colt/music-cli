@@ -9,7 +9,7 @@ An Agent-first, lightweight, GUI-free cross-platform music CLI. Music CLI never 
 - **Agent-First**: Pure CLI with deterministic `--json` envelopes (stdout on success, stderr on error), stable exit codes and error codes, `--dry-run` previews, `--stdin` batch pipelines, `music guide`, and per-command `--help`.
 - **Direct Platform Operations, Zero Audio Downloads**: All tracks stay on your music platforms; search, discovery, likes, and playlist mutations act directly on your account.
 - **Two Clean Top-Level Namespaces**:
-  - `platform`: Remote music platform operations (initial targets: **Netease Cloud Music `netease`** [live-verified], **QQ Music `qq`**, **Spotify `spotify`**).
+  - `platform`: Remote music platform operations across 6 live-verified providers (**Netease Cloud Music `netease`**, **QQ Music `qq`**, **Spotify `spotify`**, **YouTube Music `ytmusic`**, **Bilibili `bilibili`**, **Subsonic / Navidrome `subsonic`**) — zero third-party developer apps required.
   - `memory`: Local or external SQL cognitive layer storing lightweight track metadata snapshots, multi-dimensional tags (`namespace:value`), and recommendation feedback — never audio files.
 
 ## Build & Configuration
@@ -18,7 +18,13 @@ Requires Go (`ent` ORM + pure-Go drivers, zero CGO). Local SQLite works out of t
 
 - `MUSIC_CLI_DB_DRIVER`: `sqlite` (default) | `postgres` | `mysql` (MariaDB compatible)
 - `MUSIC_CLI_DB_DSN` / `MUSIC_CLI_DB`: Database DSN or local SQLite path (defaults to `$XDG_DATA_HOME/music-cli/memory.db`)
-- `MUSIC_CLI_NETEASE_COOKIE`: Optional Netease session cookie (otherwise loaded from `~/.config/music-cli/sessions.json` after QR login)
+- **Provider Sessions** (all persisted locally with `0600` permissions in `~/.config/music-cli/sessions.json` via `platform auth begin` / `poll`, or overridden via env vars):
+  - `netease`: Desktop QR login (`platform auth begin --provider netease`) or `MUSIC_CLI_NETEASE_COOKIE`
+  - `qq`: WeChat QR login (`platform auth begin --provider qq`) or `MUSIC_CLI_QQ_COOKIE`
+  - `spotify`: Pure Web Player — search/track get work anonymously; library CRUD uses browser `sp_dc` cookie via `platform auth poll <sp_dc> --provider spotify` or `MUSIC_CLI_SPOTIFY_COOKIE`
+  - `ytmusic`: Browser cookie (`SAPISID`/`__Secure-3PAPISID`) via `platform auth poll <cookie> --provider ytmusic` or `MUSIC_CLI_YTMUSIC_COOKIE`
+  - `bilibili`: Passport Web QR login (`platform auth begin --provider bilibili`) or `MUSIC_CLI_BILIBILI_COOKIE`
+  - `subsonic`: Self-hosted server credentials via `platform auth poll "<url>|<user>|<password>" --provider subsonic` or `MUSIC_CLI_SUBSONIC_URL` / `MUSIC_CLI_SUBSONIC_USER` / `MUSIC_CLI_SUBSONIC_PASSWORD`
 
 ```sh
 go install github.com/aki-colt/music-cli/cmd/music@latest
