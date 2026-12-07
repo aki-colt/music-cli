@@ -1,6 +1,13 @@
-# Music CLI
+<p align="center">
+  <img src="./docs/assets/logo.svg" width="96" height="96" alt="music-cli logo" />
+</p>
 
-English | [简体中文](./README.zh-CN.md)
+<h1 align="center">music-cli</h1>
+
+<p align="center">
+  <strong>Agent-First Music CLI</strong><br />
+  English | <a href="./README.zh-CN.md">简体中文</a>
+</p>
 
 An Agent-first, lightweight, GUI-free cross-platform music CLI. Music CLI never downloads or stores local audio files; instead, it connects directly to the music platforms you already use and pairs them with an open relational memory layer (`ent` ORM: local SQLite by default, or PostgreSQL / MariaDB / MySQL) so AI Agents can deliver **personalized music recommendations** and **large playlist governance**.
 

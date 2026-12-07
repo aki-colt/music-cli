@@ -1,6 +1,13 @@
-# Music CLI
+<p align="center">
+  <img src="./docs/assets/logo.svg" width="96" height="96" alt="music-cli logo" />
+</p>
 
-[English](./README.md) | 简体中文
+<h1 align="center">music-cli</h1>
+
+<p align="center">
+  <strong>Agent-First Music CLI</strong><br />
+  <a href="./README.md">English</a> | 简体中文
+</p>
 
 面向 AI Agent 的跨平台音乐 CLI。更轻、更快、无 GUI，不做音频下载，也不在本地保存歌曲文件，而是直接连接你正在使用的音乐平台，并搭配开放式关系型认知存储层（`ent` ORM：默认开箱本地 SQLite，无缝支持 PostgreSQL / MariaDB / MySQL），让 Agent 完成**理解口味 → 发现与推荐 → 直接收藏 → 治理与整理歌单**的完整闭环。
 
