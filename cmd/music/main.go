@@ -11,6 +11,7 @@ import (
 	"github.com/aki-colt/music-cli/internal/provider/netease"
 	"github.com/aki-colt/music-cli/internal/provider/qq"
 	"github.com/aki-colt/music-cli/internal/provider/spotify"
+	"github.com/aki-colt/music-cli/internal/provider/subsonic"
 	"github.com/aki-colt/music-cli/internal/provider/ytmusic"
 	"github.com/aki-colt/music-cli/provider"
 )
@@ -24,6 +25,7 @@ func main() {
 		netease.NewFromEnv(),
 		qq.NewFromEnv(),
 		spotify.NewFromEnv(),
+		subsonic.NewFromEnv(),
 		ytmusic.NewFromEnv(),
 	)
 	mem := memory.NewLazyFromEnv()
